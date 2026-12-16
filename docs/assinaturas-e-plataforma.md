@@ -1,0 +1,183 @@
+# Assinaturas, licenças e painel da plataforma
+
+Primeira versão comercial sobre a base multiempresa em SQLite. Tudo aqui funciona localmente, com cobrança **simulada**. Nenhum provedor de pagamento foi contratado e nenhum valor comercial foi fixado.
+
+## O que foi entregue
+
+| Área | Estado | Onde |
+| --- | --- | --- |
+| Situação da licença por empresa | Implementado e testado | `src/lib/plataforma/licenca-regras.ts`, `licencas.ts` |
+| Restrição operacional no servidor | Implementado e testado | `src/lib/tenant-route.ts` (`assertLicenca`) |
+| Aviso de vencimento na interface | Implementado | `src/components/licenca-aviso.tsx` |
+| Exportação CSV de vendas | Implementado e testado | `src/app/api/vendas/exportar`, botão no histórico |
+| Painel Super Admin (`/admin`) | Implementado e testado | `src/app/admin`, `src/app/api/admin`, `src/lib/plataforma` |
+| Auditoria das ações administrativas | Implementado e testado | `src/lib/plataforma/auditoria.ts` → `AuditLog` |
+| Cobrança independente do provedor | Interface + provedor simulado | `src/lib/plataforma/cobranca/` |
+| Webhook idempotente | Implementado e testado (simulado) | `src/app/api/webhooks/pagamentos/[provedor]` |
+| Asaas / Mercado Pago | **Não implementado** | Ver “Integração futura” |
+
+## Estados da licença
+
+O status gravado em `LicencaEmpresa.status` é `ATIVA`, `SUSPENSA` ou `CANCELADA`. O vencimento é sempre calculado pela data; não existe tarefa agendada que grave `VENCIDA`.
+
+| Estado | Quando | Operação |
+| --- | --- | --- |
+| `ATIVA` | Dentro da validade | Normal |
+| `A_VENCER` | Faltam até `PDV_LICENCA_AVISO_DIAS` (padrão **3**) | Normal, com aviso amarelo |
+| `EM_TOLERANCIA` | Venceu há menos de `PDV_LICENCA_TOLERANCIA_DIAS` (padrão **0**) | Normal, com aviso amarelo |
+| `VENCIDA` | Passou o vencimento e a tolerância | **Restrita** |
+| `SUSPENSA` | Ação administrativa (ou valor antigo `BLOQUEADA`) | **Restrita** |
+| `CANCELADA` | Ação administrativa | **Restrita** |
+| `SEM_LICENCA` | Empresa sem licença | Normal; restrita só com `PDV_LICENCA_OBRIGATORIA=true` |
+
+O vencimento é o último instante do dia em São Paulo (`23:59:59.999-03:00`), seguindo a intenção documentada: aviso três dias antes, vencimento no dia de aniversário e restrição no dia seguinte quando a tolerância é zero. O deslocamento fixo de -03:00 assume que o Brasil continua sem horário de verão.
+
+Status desconhecido é tratado como suspensão. Configuração inválida volta ao padrão (nunca amplia o acesso).
+
+### Modo restrito
+
+O `tenantRoute` recusa **qualquer escrita** com HTTP **402** e `codigo: "LICENCA_RESTRITA"`, inclusive chamadas diretas à API e rotas criadas no futuro. Exceções explícitas em `ESCRITAS_SEM_LICENCA`:
+
+- `POST /api/caixa/fechar` — encerrar o caixa do dia;
+- `POST /api/auth/logout`.
+
+Continuam liberados: login, consultas, relatórios, histórico, impressão de comprovantes e `GET /api/vendas/exportar`. Nenhum dado é apagado ou ocultado.
+
+### Renovação
+
+- Dentro da validade ou da tolerância: soma os dias ao vencimento atual (mantém o aniversário).
+- Depois da restrição: conta a partir de hoje.
+- Licença cancelada não é renovada antes de ser reativada.
+- **Pagamento renova datas, mas não remove suspensão.** Suspensão é decisão administrativa.
+- **Reativar não renova.** Uma licença vencida reativada continua restrita até a renovação.
+
+## Painel da plataforma
+
+### Primeiro acesso
+
+```bash
+npm run db:init        # atualiza o banco para a versão 3 (backup automático antes)
+# preencha ADMIN_NAME, ADMIN_LOGIN e ADMIN_PASSWORD (12–256) no .env
+npm run admin:create
+```
+
+Abra `/admin/login`. Depois, remova `ADMIN_PASSWORD` do `.env`. Para redefinir a senha e revogar as sessões do painel, use `ADMIN_RESET_EXISTING=true` uma vez.
+
+O comando recusa logins que pertencem a lojas: contas operacionais nunca viram SUPER_ADMIN, e o SUPER_ADMIN não entra no PDV das lojas.
+
+### Funcionalidades
+
+- Listar empresas com plano, situação, vencimento e número de usuários.
+- Cadastrar empresa com administrador da loja e licença inicial numa única transação.
+- Criar planos (nome e duração). **O preço não fica no plano**: é informado em cada cobrança.
+- Atribuir/alterar plano, renovar manualmente (dias livres, padrão do plano), suspender e cancelar (motivo obrigatório) e reativar.
+- Consultar usuários da loja (sem hash de senha), cobranças e os últimos 50 registros de auditoria.
+- Gerar cobrança simulada e confirmar o pagamento simulado.
+
+### Segurança
+
+| Camada | Proteção |
+| --- | --- |
+| Middleware | `/admin` e `/api/admin` exigem o cookie `pdv_admin_session`; sem ele, redireciona ou responde 401. |
+| Token | JWT HS256 com audiência `pdv-plataforma`; o token das lojas (`pdv-operacional`) não é aceito, nem o contrário. |
+| Sessão | Registro revogável em `SessaoAdmin`, 4 horas, cookie `HttpOnly` e `SameSite=Strict`. |
+| Autorização | `adminRoute` relê `status` e `roleGlobal` no banco a cada requisição; rebaixar vale imediatamente. |
+| Escrita | `Origin` obrigatório, como nas rotas das lojas. |
+| Login | Mensagem genérica; limite de 5 tentativas por login em 15 minutos. |
+| Auditoria | Toda ação grava `AuditLog` na mesma transação, com autor, papel, IP e navegador; campos com senha/token/segredo são removidos. |
+| Contrato estático | `tests/operational/scope.test.ts` exige `adminRoute` em `/api/admin`, `webhookRoute` em `/api/webhooks` e proíbe que rotas/serviços das lojas importem a camada da plataforma. |
+
+O IP vem de `x-forwarded-for` e só é confiável atrás de um proxy que sobrescreva esse cabeçalho.
+
+## Cobrança da mensalidade
+
+### Separação obrigatória
+
+| | Mensalidade do PDV | Vendas do lojista |
+| --- | --- | --- |
+| Tabelas | `CobrancaLicenca`, `WebhookEvent` | `Venda`, `PagamentoVenda` |
+| Código | `src/lib/plataforma/cobranca/` | `src/lib/pagamentos.ts`, `vendas-service.ts` |
+| Acesso | Cliente global, só painel/webhook | Cliente com escopo de empresa |
+
+O cliente das lojas (`src/lib/db.ts`) não enxerga `CobrancaLicenca`. Um teste estático impede importações cruzadas, e o teste de integração confere que confirmar uma mensalidade não cria `PagamentoVenda`.
+
+### Fluxo
+
+1. `criarCobranca` grava `CobrancaLicenca` como `PENDENTE`, com auditoria, e só depois chama o provedor, **fora da transação**. Se o provedor falhar, a cobrança fica `CANCELADO`.
+2. O provedor chama `POST /api/webhooks/pagamentos/{provedor}`. A rota limita o corpo a 64 KB e o provedor valida a autenticidade. Falha → 401 sem detalhes.
+3. `processarEventoPagamento`, numa transação:
+   - registra `WebhookEvent`; `(provider, eventId)` repetido → `DUPLICADO`;
+   - cobrança já paga → `JA_PAGA` (dois eventos diferentes não renovam duas vezes);
+   - valor diferente ou cobrança cancelada → evento guardado com `erro`, sem renovar;
+   - marca `PAGO`, renova a licença e audita como `SISTEMA`.
+4. Respostas 200 para duplicados/ignorados evitam reenvio infinito. Falha inesperada → 500 para o provedor tentar de novo.
+
+### Provedor simulado
+
+Desligado por padrão. Para testes locais:
+
+```bash
+PDV_PAGAMENTO_SIMULADO=true
+# só para testar o webhook HTTP:
+PDV_PAGAMENTO_SIMULADO_SEGREDO=<32+ caracteres aleatórios>
+```
+
+O botão “Simular pagamento” do painel usa o mesmo `processarEventoPagamento`. O webhook simulado exige o cabeçalho `x-pdv-simulado-assinatura` com HMAC-SHA256 do corpo bruto.
+
+### Integração futura (Asaas ou Mercado Pago)
+
+Para um provedor real, implemente `ProvedorCobranca` (`src/lib/plataforma/cobranca/tipos.ts`) e registre-o em `obterProvedor`. O serviço não muda.
+
+| Tarefa | Asaas | Mercado Pago |
+| --- | --- | --- |
+| Criar cobrança | API de cobranças/assinaturas | Preferências/Assinaturas |
+| Autenticar webhook | Token configurado no painel do provedor, comparado em tempo constante | Assinatura `x-signature` (HMAC), com `x-request-id` |
+| Evento → `EventoPagamento` | Mapear pagamento confirmado/recebido e cancelado/estornado | Mapear `payment` aprovado/cancelado, buscando o pagamento pela API |
+| Credenciais | Variáveis de ambiente no servidor; nunca no repositório | Idem |
+
+Antes de integrar: confirmar tarifas, Pix recorrente, boleto, prazos de compensação (que definem a tolerância), estorno/chargeback e ambiente de homologação. Decidir como estorno afeta a licença (hoje `PAGAMENTO_CANCELADO` só cancela cobrança pendente). Criar tarefa de reprocessamento dos `WebhookEvent` com erro e, com cobrança recorrente, uma rotina para gerar a próxima cobrança antes do vencimento.
+
+## Banco de dados
+
+A versão do schema passou de **2** para **3** (`prisma/operational-migrations/004_admin.sql`, tabela `SessaoAdmin`). Nenhuma tabela operacional mudou.
+
+- `npm run db:init` em banco v2 publicado: backup `VACUUM INTO` em `backups/antes-v3-*.db`, depois a atualização numa transação.
+- Banco v2 com checksum diferente: recusado sem alteração.
+- Demonstração: `npm run demo:setup` atualiza `prisma/demo.db` pelo mesmo caminho.
+- O servidor **não** migra sozinho. Sem a atualização, as lojas funcionam, mas o login do painel falha por falta da tabela.
+
+O checksum das migrações agora normaliza CRLF. Antes, `db:init`, `test:operational` e `test:tenancy` falhavam em qualquer checkout Windows com `core.autocrlf=true`.
+
+### Requisitos para PostgreSQL (não iniciado)
+
+- Converter as migrações SQLite (sem copiar o SQL) e o índice parcial de caixa aberto.
+- `processarEventoPagamento` já consulta o evento antes de inserir, sem depender de continuar a transação após erro de unicidade (comportamento do PostgreSQL).
+- Renovações concorrentes da mesma licença dependem hoje da serialização de escritas do SQLite. Em PostgreSQL, usar bloqueio de linha (`SELECT ... FOR UPDATE`) ou isolamento serializável com nova tentativa.
+- Migrar `Float` monetário para centavos inteiros ou `Decimal` (`CobrancaLicenca.valor` já é `Decimal`).
+- Repetir os testes de integração e de navegador contra PostgreSQL.
+
+## Verificação
+
+```bash
+npm run test:plataforma    # regras, exportação e integração com as rotas reais
+npm run test:operational   # inclui atualização v2 → v3 e contrato estático das rotas
+npm run test:tenancy
+npm run test:pagamentos
+npm run test:indicadores
+npx tsc --noEmit
+npm run lint
+npm run build
+npm run test:e2e           # inclui tests/browser/plataforma.spec.ts
+```
+
+## Limitações e pendências
+
+- **Cobrança real:** nenhum provedor integrado; nenhum valor comercial definido.
+- **Configuração global:** aviso e tolerância valem para todas as empresas; não há ajuste por cliente.
+- **Sem notificações:** o aviso aparece só dentro do PDV; e-mail/WhatsApp de vencimento não existem.
+- **Sem rotina agendada:** a situação é calculada a cada requisição; nada gera cobranças automaticamente.
+- **Gestão do painel:** não há tela para bloquear empresa (`Empresa.status`), redefinir senha de lojista, gerenciar outros super admins ou desativar planos.
+- **Exportação:** só vendas. Produtos, estoque e movimentações de caixa ainda não têm exportação.
+- **Reprocessamento:** eventos de webhook com erro ficam registrados, sem botão para reprocessar.
+- **Auditoria:** consulta só pela empresa (últimos 50); não há busca global nem retenção definida.
+- **2FA:** o painel usa apenas senha; recomenda-se segundo fator antes da produção.

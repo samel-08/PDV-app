@@ -6,7 +6,18 @@ PDV web para pequenos comércios, com Next.js, React, TypeScript, Prisma e SQLit
 
 O sistema tem **usuários individuais vinculados a empresas**. Produtos, categorias, estoque, vendas, caixa, configurações, importações, relatórios e comprovantes usam a empresa da sessão autenticada. Dono e funcionários compartilham os dados da mesma loja, com permissões por cargo.
 
-O primeiro escopo é **uma loja por empresa, um caixa aberto por empresa e um vínculo ativo de empresa por usuário**. Se uma conta tiver vários vínculos ativos, o login recusa a entrada sem escolher uma empresa silenciosamente. Seleção de empresa, filiais, cadastro público e assinaturas ainda não estão disponíveis.
+O primeiro escopo é **uma loja por empresa, um caixa aberto por empresa e um vínculo ativo de empresa por usuário**. Se uma conta tiver vários vínculos ativos, o login recusa a entrada sem escolher uma empresa silenciosamente. Seleção de empresa, filiais e cadastro público ainda não estão disponíveis.
+
+## Assinaturas e painel da plataforma
+
+Cada empresa pode ter uma **licença** (plano, início e vencimento) administrada no painel **`/admin`**, exclusivo do administrador da plataforma (SUPER_ADMIN), com login, sessão e auditoria próprios. Lojistas e funcionários não acessam o painel, nem por chamada direta à API.
+
+- **Aviso:** a loja vê uma faixa amarela 3 dias antes do vencimento (`PDV_LICENCA_AVISO_DIAS`) e durante a tolerância (`PDV_LICENCA_TOLERANCIA_DIAS`, padrão 0).
+- **Restrição:** com licença vencida, suspensa ou cancelada, o servidor recusa vendas, cadastros, abertura de caixa e demais alterações. Consulta ao histórico, relatórios, **exportação CSV de vendas** e **fechamento do caixa** continuam disponíveis. Nenhum dado é apagado.
+- **Empresas sem licença** continuam operando, para preservar instalações e a demonstração. Em operação SaaS, use `PDV_LICENCA_OBRIGATORIA=true`.
+- **Cobrança:** somente simulada nesta versão (`PDV_PAGAMENTO_SIMULADO=true`). Nenhum provedor real foi integrado e nenhum valor comercial foi fixado.
+
+Para criar a conta do painel, atualize o banco (`npm run db:init`), preencha `ADMIN_NAME`, `ADMIN_LOGIN` e `ADMIN_PASSWORD` no `.env` e execute `npm run admin:create`. Detalhes, segurança e pendências: [assinaturas e plataforma](docs/assinaturas-e-plataforma.md).
 
 A implementação atual usa SQLite. Migração e testes de PostgreSQL, hospedagem, cobrança, emissão fiscal e operação sem internet com sincronização continuam etapas futuras. O comprovante é **não fiscal**. Pix e cartão são registrados manualmente como formas de pagamento, sem cobrança pelo provedor.
 
@@ -108,7 +119,7 @@ npm run dev
 
 `db:init` cria o schema versionado e verifica a versão em execuções seguintes. **Não cria usuários ou senhas padrão.** `account:create` é provisionamento administrativo por terminal, não cadastro público. O login lê o hash no banco; mudar a variável `ACCOUNT_PASSWORD` sem executar o provisionamento não muda a senha.
 
-`PDV_LOGIN_USER` e `PDV_LOGIN_PASSWORD` só alimentam a preparação do banco fictício nos comandos de demonstração. Não permitem entrar diretamente em uma instalação normal. `SUPER_ADMIN_EMAIL` e `SUPER_ADMIN_PASSWORD` não concedem mais um login global.
+`PDV_LOGIN_USER` e `PDV_LOGIN_PASSWORD` só alimentam a preparação do banco fictício nos comandos de demonstração. Não permitem entrar diretamente em uma instalação normal. `SUPER_ADMIN_EMAIL` e `SUPER_ADMIN_PASSWORD` não concedem login global; a conta do painel é criada explicitamente por `npm run admin:create`.
 
 Para criar um funcionário, mantenha o `EMPRESA_ID` da loja, escolha outro `ACCOUNT_LOGIN`, nome, senha e cargo e execute `account:create`. Não há vinculação automática de um login já pertencente a outra empresa. Ao terminar, remova os campos de senha de provisionamento do `.env` se não precisar deles; o hash permanece no banco.
 
@@ -155,6 +166,7 @@ As sessões duram até 12 horas, podem ser revogadas e verificam vínculo/cargo/
 npm run test:pagamentos
 npm run test:tenancy
 npm run test:operational
+npm run test:plataforma
 npm run lint
 npm run build
 ```
@@ -173,7 +185,7 @@ O ensaio histórico também continua disponível com `npm run lab:tenancy`; ele 
 ## Próximas etapas comerciais
 
 - Escolher e ensaiar PostgreSQL, hospedagem, backups externos e monitoramento.
-- Implementar planos, cobrança, avisos de vencimento, bloqueio comercial e reativação.
+- Integrar um provedor real de cobrança (Asaas ou Mercado Pago) à interface já preparada; definir preços, tolerância e notificações de vencimento.
 - Integrar emissão fiscal do Paraná com os requisitos do lojista e do contador.
 - Validar impressão, leitores e desempenho no notebook de apresentação.
 

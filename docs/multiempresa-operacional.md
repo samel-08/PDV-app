@@ -23,7 +23,8 @@ Esta versão é uma base funcional em SQLite, com uma loja/caixa aberto por empr
 | Banco operacional | `src/lib/db.ts`: extensão Prisma exige contexto, filtra leituras/escritas e inclui o escopo também nas transações. SQL bruto e modelos globais são recusados. |
 | Acesso privilegiado | `src/lib/db-core.ts`: usado apenas por identidade e resolução da sessão; scripts de migração/provisionamento têm clientes administrativos próprios. |
 | Interface | `src/components/session-gate.tsx`: bootstrap da identidade antes das telas, troca com recarga completa, cache limpo e detecção de aba antiga. |
-| Provisionamento | `scripts/account-create.ts` e `scripts/provision.ts`, sem cadastro público ou senha universal. |
+| Provisionamento | `scripts/account-create.ts`, `scripts/admin-create.ts` e `src/lib/plataforma/provisionamento.ts` (reexportado por `scripts/provision.ts`), sem cadastro público ou senha universal. |
+| Plataforma | `src/lib/plataforma/`: licenças, painel Super Admin (`adminRoute`) e cobrança da mensalidade. Ver [assinaturas e plataforma](assinaturas-e-plataforma.md). |
 
 Os testes estáticos conferem que todas as rotas operacionais passam pelo wrapper e que não importam o cliente global. Novas rotas e serviços precisam manter esse contrato. Não use `coreDb`, `new PrismaClient` ou SQL bruto para contornar o escopo de um serviço operacional.
 
@@ -123,6 +124,6 @@ Arquivos temporários, bancos, backups, credenciais locais e rastros não são v
 
 ## Evolução das migrações
 
-Os arquivos desta entrega descrevem a versão operacional 2. Não altere migrações/checksums de uma versão já instalada para forçar sua aceitação. Uma próxima mudança de schema precisa de uma nova migração, versão e testes de atualização; a aplicação deve continuar recusando versões incompatíveis.
+Os arquivos desta entrega descreviam a versão operacional 2. A versão 3 acrescenta somente `004_admin.sql` (`SessaoAdmin`); um banco v2 publicado é atualizado por `db:init` com backup prévio, e qualquer outro marcador é recusado. O checksum normaliza CRLF, então checkouts Windows com `core.autocrlf` não falham mais. Não altere migrações/checksums de uma versão já instalada para forçar sua aceitação. Uma próxima mudança de schema precisa de uma nova migração, versão e testes de atualização; a aplicação deve continuar recusando versões incompatíveis.
 
 O inventário `arquitetura-atual.md` é histórico e não descreve o estado operacional desta versão. O [plano SaaS](plano-evolucao-saas.md) continua como referência para PostgreSQL, assinatura e emissão fiscal, com os itens já implementados identificados no estado da entrega.

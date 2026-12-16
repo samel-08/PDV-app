@@ -2,6 +2,8 @@
 
 ## Estado da implementação
 
+**Assinaturas (etapa 3), dezembro de 2026:** licenças por empresa com aviso, tolerância e restrição aplicadas no servidor; exportação CSV de vendas; painel Super Admin separado com auditoria; interface de cobrança independente do provedor com webhook idempotente e provedor **simulado**. Banco na versão 3. Detalhes, segurança e pendências em [assinaturas e plataforma](assinaturas-e-plataforma.md). Falta integrar um provedor real, definir preços e notificações fora do sistema.
+
 A primeira implementação operacional em SQLite está descrita em [multiempresa operacional](multiempresa-operacional.md): banco por empresa, login individual, escopo nas operações e testes A/B no navegador. A demonstração também usa empresa e usuário próprios, preservando seu banco fictício separado.
 
 O [ensaio histórico](ensaio-migracao-multiempresa.md) permanece como preparação reproduzível e usa um snapshot próprio do schema antigo. O inventário `arquitetura-atual.md` é histórico, anterior a esta implementação.
@@ -53,7 +55,7 @@ Os itens desmarcados abaixo ficam **somente planejados**; os marcados foram impl
 | --- | --- | --- |
 | 1 | Login por usuário, vínculo com empresa e isolamento operacional | Testes com duas empresas provam que nenhuma consegue acessar ou modificar dados da outra. |
 | 2 | Banco e implantação de produção | Migração ensaiada, backup restaurável, HTTPS, segredos e monitoramento configurados. PostgreSQL é a direção; o fornecedor não está escolhido. |
-| 3 | Assinaturas e acesso por situação da cobrança | Pagamentos confirmados pelo servidor, avisos, vencimento e reativação testados. |
+| 3 | Assinaturas e acesso por situação da cobrança | Pagamentos confirmados pelo servidor, avisos, vencimento e reativação testados. **Base implementada com cobrança simulada; falta provedor real.** |
 | 4 | Emissão fiscal para o Paraná | Requisitos estaduais, contador e provedor definidos; homologação concluída antes de prometer emissão. |
 | 5 | Primeiros clientes e operação assistida | Fluxos essenciais, suporte, recuperação dos dados e limites do produto documentados. |
 
@@ -257,4 +259,4 @@ Não copiar SQL de migração SQLite diretamente para PostgreSQL. A carga inicia
 
 ## Próxima etapa
 
-Validar a demonstração no notebook e equipamentos reais; ensaiar uma cópia autorizada do banco legado. Em paralelo, comparar PostgreSQL/hospedagem e preparar a etapa de assinaturas. Não contratar serviços nem prometer emissão fiscal apenas por a fundação multiempresa estar implementada.
+Validar a demonstração no notebook e equipamentos reais; ensaiar uma cópia autorizada do banco legado. Em paralelo, comparar PostgreSQL/hospedagem e escolher o provedor de cobrança (Asaas ou Mercado Pago) para a interface já preparada. Não contratar serviços nem prometer emissão fiscal apenas por a fundação multiempresa estar implementada.
