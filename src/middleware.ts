@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import { verifySessionJwt } from "@/lib/auth-session";
+import { ADMIN_COOKIE, readAdminJwt } from "@/lib/plataforma/admin-sessao";
 
 export async function middleware(req: NextRequest) {
   const { pathname } = req.nextUrl;
@@ -19,6 +20,26 @@ export async function middleware(req: NextRequest) {
 
   if (pathname.startsWith("/api/auth/login")) {
     return NextResponse.next();
+  }
+
+  // Webhooks de cobrança: sem cookie; a rota valida a assinatura do provedor.
+  if (pathname.startsWith("/api/webhooks/")) {
+    return NextResponse.next();
+  }
+
+  // Painel da plataforma: cookie próprio. A sessão operacional nunca abre esta área.
+  const adminApi = pathname.startsWith("/api/admin/");
+  if (adminApi || pathname === "/admin" || pathname.startsWith("/admin/")) {
+    if (pathname === "/admin/login" || pathname === "/api/admin/auth/login")
+      return NextResponse.next();
+    const admin = await readAdminJwt(req.cookies.get(ADMIN_COOKIE)?.value);
+    if (admin) return NextResponse.next();
+    if (adminApi)
+      return NextResponse.json({ error: "Não autorizado." }, { status: 401 });
+    const url = req.nextUrl.clone();
+    url.pathname = "/admin/login";
+    url.search = "";
+    return NextResponse.redirect(url);
   }
 
   const token = req.cookies.get("pdv_session")?.value;

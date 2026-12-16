@@ -17,7 +17,11 @@ export function useSession() {
 }
 export function SessionGate({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
-  const login = pathname === "/login";
+  // O painel da plataforma tem sessão própria e não carrega a identidade da loja.
+  const login =
+    pathname === "/login" ||
+    pathname === "/admin" ||
+    pathname.startsWith("/admin/");
   const client = useQueryClient();
   const [session, setSession] = useState<TenantContext | null>(null);
   const [error, setError] = useState("");
@@ -71,6 +75,17 @@ export function SessionGate({ children }: { children: React.ReactNode }) {
           localApi ? { ...init, headers, cache: "no-store" } : init,
         );
         if (!cancelled && localApi && result.status === 401) leave();
+        // Licença ficou restrita durante o uso: atualiza a faixa de aviso já.
+        if (!cancelled && localApi && result.status === 402)
+          void nativeFetch("/api/auth/me", {
+            cache: "no-store",
+            headers: { "X-PDV-Session": identity.sessaoId },
+          })
+            .then((r) => (r.ok ? r.json() : null))
+            .then((next: TenantContext | null) => {
+              if (next && !cancelled) setSession(next);
+            })
+            .catch(() => undefined);
         if (!cancelled && localApi && result.status === 403) {
           const value = await result
             .clone()

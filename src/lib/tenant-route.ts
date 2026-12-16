@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { coreDb } from "@/lib/db-core";
 import { COOKIE, readSessionJwt } from "@/lib/auth-session";
+import { situacaoLicencaEmpresa } from "@/lib/plataforma/licencas";
 import {
   AccessError,
   CARGOS,
@@ -11,6 +12,26 @@ import {
 
 export const MANAGERS: readonly Cargo[] = ["ADMINISTRADOR", "GERENTE"];
 export const ADMINS: readonly Cargo[] = ["ADMINISTRADOR"];
+/**
+ * Escritas liberadas com licença vencida, suspensa ou cancelada: encerrar o caixa
+ * do dia e sair. Leituras (histórico, relatórios, exportação) seguem liberadas.
+ * Qualquer outra escrita, inclusive de rotas novas, é recusada (fail-closed).
+ */
+export const ESCRITAS_SEM_LICENCA: ReadonlySet<string> = new Set([
+  "/api/caixa/fechar",
+  "/api/auth/logout",
+]);
+export function assertLicenca(req: Request, context: TenantContext) {
+  if (!context.licenca?.restrita) return;
+  if (["GET", "HEAD", "OPTIONS"].includes(req.method)) return;
+  if (ESCRITAS_SEM_LICENCA.has(new URL(req.url).pathname)) return;
+  throw new AccessError(
+    context.licenca.mensagem ||
+      "Assinatura indisponível. Operação bloqueada para esta empresa.",
+    402,
+    "LICENCA_RESTRITA",
+  );
+}
 export function assertOrigin(req: Request) {
   if (["GET", "HEAD", "OPTIONS"].includes(req.method)) return;
   const expected = process.env.APP_ORIGIN || new URL(req.url).origin;
@@ -60,6 +81,7 @@ export async function authenticate(req: Request): Promise<TenantContext> {
     sessaoId: session.id,
     nome: link.usuario.nome,
     empresaNome: link.empresa.nome,
+    licenca: await situacaoLicencaEmpresa(session.empresaId),
   };
 }
 const privateCostKeys = new Set([
@@ -88,6 +110,7 @@ export async function tenantRoute(
     const context = await authenticate(req);
     if (!roles.includes(context.cargo))
       throw new AccessError("Você não tem permissão para esta operação.");
+    assertLicenca(req, context);
     let response = await runAsTenant(context, action);
     if (response.headers.get("content-type")?.includes("application/json")) {
       const headers = response.headers;
@@ -140,6 +163,9 @@ export async function tenantRoute(
       );
     return NextResponse.json(
       {
+        ...(error instanceof AccessError && error.codigo
+          ? { codigo: error.codigo }
+          : {}),
         error:
           error instanceof AccessError
             ? error.message

@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { useState } from "react";
 import { ThemeToggle } from "@/components/theme-toggle";
+import { LicencaAviso } from "@/components/licenca-aviso";
 
 const nav = [
   { href: "/", label: "Dashboard", icon: LayoutDashboard },
@@ -104,6 +105,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </button>
         </div>
       </header>
+      <LicencaAviso />
 
       {menuOpen ? (
         <div className="fixed inset-0 z-50">

@@ -1,7 +1,8 @@
 "use client";
 
 import { useQuery } from "@tanstack/react-query";
-import { Printer, Search } from "lucide-react";
+import { Download, Printer, Search } from "lucide-react";
+import { useSession } from "@/components/session-gate";
 import { useEffect, useMemo, useState } from "react";
 import { Modal } from "@/components/modal";
 import { formatBRL, formatDateInput, formatDateTime, formatQty } from "@/lib/format";
@@ -50,6 +51,8 @@ function pagamentosResumo(v: VendaListItem): string {
 
 export default function HistoricoPage() {
   const [numero, setNumero] = useState("");
+  const session = useSession();
+  const podeExportar = session?.cargo === "ADMINISTRADOR" || session?.cargo === "GERENTE";
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
   const [page, setPage] = useState(1);
@@ -151,6 +154,19 @@ export default function HistoricoPage() {
           >
             Limpar filtros
           </button>
+          {podeExportar ? (
+            <a
+              href={`/api/vendas/exportar?${new URLSearchParams({
+                ...(from ? { inicio: from } : {}),
+                ...(to ? { fim: to } : {}),
+              }).toString()}`}
+              title="Sem datas, exporta os últimos 31 dias"
+              className="inline-flex items-center gap-1 rounded-xl border border-emerald-600 px-3 py-2 text-xs font-semibold text-emerald-700 hover:bg-emerald-50 dark:text-emerald-300 dark:hover:bg-emerald-950/40"
+            >
+              <Download className="h-4 w-4" />
+              Exportar CSV
+            </a>
+          ) : null}
         </div>
       </div>
 

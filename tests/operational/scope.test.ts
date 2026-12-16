@@ -26,31 +26,58 @@ async function files(directory: string): Promise<string[]> {
   ).flat();
 }
 test("todas as APIs operacionais exigem o wrapper; acesso global é reservado", async () => {
-  for (const file of (await files("src/app/api")).filter((f) =>
+  const routes = (await files("src/app/api")).filter((f) =>
     f.endsWith("route.ts"),
-  )) {
-    if (file.includes("/auth/")) continue;
+  );
+  for (const file of routes) {
     const text = await readFile(file, "utf8");
+    if (file.includes("/api/admin/")) {
+      // Plataforma: wrapper próprio, exceto o login que cria a sessão do painel.
+      if (!file.endsWith("/api/admin/auth/login/route.ts"))
+        assert.match(text, /return adminRoute\(/, file);
+      assert.doesNotMatch(text, /tenantRoute|@\/lib\/db"/, file);
+      continue;
+    }
+    if (file.includes("/api/webhooks/")) {
+      assert.match(text, /return webhookRoute\(/, file);
+      assert.doesNotMatch(text, /db-core|PrismaClient|@\/lib\/db"/, file);
+      continue;
+    }
+    if (file.includes("/auth/")) continue;
     assert.match(text, /return tenantRoute\(/, file);
     assert.doesNotMatch(
       text,
-      /db-core|PrismaClient|\$queryRaw|\$executeRaw/,
+      /db-core|PrismaClient|\$queryRaw|\$executeRaw|@\/lib\/plataforma/,
       file,
     );
   }
+  assert.ok(routes.some((f) => f.includes("/api/admin/empresas/")));
   for (const file of (await files("src/lib")).filter(
     (f) =>
       f.endsWith(".ts") &&
+      // Camada privilegiada da plataforma: painel, licenças e cobrança da mensalidade.
+      !f.startsWith("src/lib/plataforma/") &&
       !["db-core.ts", "db.ts", "tenant-route.ts"].some((name) =>
         f.endsWith("/" + name),
       ),
   )) {
+    const text = await readFile(file, "utf8");
+    assert.doesNotMatch(text, /db-core|new PrismaClient/, file);
+    // Serviços operacionais não chegam ao painel, licenças ou cobranças.
+    if (!file.endsWith("/tenant-context.ts"))
+      assert.doesNotMatch(text, /@\/lib\/plataforma/, file);
+  }
+  // Cobrança da mensalidade e pagamentos das vendas não se importam mutuamente.
+  for (const file of await files("src/lib/plataforma"))
     assert.doesNotMatch(
       await readFile(file, "utf8"),
-      /db-core|new PrismaClient/,
+      /@\/lib\/(pagamentos|vendas-service|caixa-service)/,
       file,
     );
-  }
+  assert.doesNotMatch(
+    await readFile("src/lib/pagamentos.ts", "utf8"),
+    /plataforma|CobrancaLicenca/,
+  );
 });
 
 test("cliente operacional é fail-closed, isolado também em transações e contextos concorrentes", async (t) => {
