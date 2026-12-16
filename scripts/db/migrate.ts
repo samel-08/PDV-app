@@ -16,8 +16,9 @@ const tables = [
   "MovimentacaoCaixa",
   "MovimentacaoEstoque",
 ];
+/** Normaliza CRLF: checkouts Windows com core.autocrlf não alteram o checksum. */
 const digest = (value: string) =>
-  createHash("sha256").update(value).digest("hex");
+  createHash("sha256").update(value.replace(/\r\n/g, "\n")).digest("hex");
 type Db = Prisma.TransactionClient;
 async function sql(name: string) {
   return readFile(join(folder, name), "utf8");

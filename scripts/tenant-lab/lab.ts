@@ -22,8 +22,11 @@ export const operationalTables = [
 
 type Db = Prisma.TransactionClient;
 type Snapshot = { table: string; columns: string[]; rows: unknown[] }[];
+/** Normaliza CRLF: checkouts Windows com core.autocrlf não alteram o checksum. */
 function hash(value: string) {
-  return createHash("sha256").update(value).digest("hex");
+  return createHash("sha256")
+    .update(value.replace(/\r\n/g, "\n"))
+    .digest("hex");
 }
 function fixturePassword() {
   const salt = randomBytes(16).toString("hex");
