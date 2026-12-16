@@ -12,14 +12,23 @@ O primeiro escopo é **uma loja por empresa, um caixa aberto por empresa e um v�
 
 Cada empresa pode ter uma **licença** (plano, início e vencimento) administrada no painel **`/admin`**, exclusivo do administrador da plataforma (SUPER_ADMIN), com login, sessão e auditoria próprios. Lojistas e funcionários não acessam o painel, nem por chamada direta à API.
 
-- **Aviso:** a loja vê uma faixa amarela 3 dias antes do vencimento (`PDV_LICENCA_AVISO_DIAS`) e durante a tolerância (`PDV_LICENCA_TOLERANCIA_DIAS`, padrão 0).
+- **Aviso:** a loja vê uma faixa amarela 3 dias antes do vencimento e durante a tolerância (padrão 0 dia). Administrador e gerente recebem também **avisos internos** (sino no topo): antecedência, dia do vencimento e atraso, sem duplicar; o administrador vai direto ao pagamento por "Pagar agora". Antecedência e tolerância são definidas pelo super admin em **Regras de cobrança** no painel (valores iniciais em `PDV_LICENCA_AVISO_DIAS` e `PDV_LICENCA_TOLERANCIA_DIAS`). O envio por e-mail roda em `npm run notificacoes:enviar` (agendar no servidor, por exemplo a cada hora) e depende de um provedor de e-mail, ainda não integrado.
 - **Restrição:** com licença vencida, suspensa ou cancelada, o servidor recusa vendas, cadastros, abertura de caixa e demais alterações. Consulta ao histórico, relatórios, **exportação CSV de vendas** e **fechamento do caixa** continuam disponíveis. Nenhum dado é apagado.
 - **Empresas sem licença** continuam operando, para preservar instalações e a demonstração. Em operação SaaS, use `PDV_LICENCA_OBRIGATORIA=true`.
 - **Cobrança:** o administrador da loja paga a mensalidade em **Assinatura** (`/assinatura`) por Pix ou cartão; o preço vem do plano definido no painel. Nesta versão o provedor é **simulado** (`PDV_PAGAMENTO_SIMULADO=true`): nenhum valor real é cobrado e a licença só muda pelo evento do provedor (webhook), nunca pela confirmação do navegador.
 
-Para criar a conta do painel, atualize o banco (`npm run db:init`), preencha `ADMIN_NAME`, `ADMIN_LOGIN` e `ADMIN_PASSWORD` no `.env` e execute `npm run admin:create`. Detalhes, segurança e pendências: [assinaturas e plataforma](docs/assinaturas-e-plataforma.md).
+Para criar a conta do painel, atualize o banco (`npm run db:init`), preencha `ADMIN_NAME`, `ADMIN_LOGIN` e `ADMIN_PASSWORD` no `.env` e execute `npm run admin:create`. Em produção o painel exige **verificação em duas etapas** (aplicativo autenticador, com códigos de recuperação): no primeiro acesso ele abre direto a tela **Segurança** para o cadastro, que precisa de `PDV_CHAVE_DADOS` configurada. Detalhes, segurança e pendências: [assinaturas e plataforma](docs/assinaturas-e-plataforma.md).
 
 A demonstração e o desenvolvimento usam SQLite; a produção comercial está preparada para **PostgreSQL** (migração versionada, instalador, transferência de dados e testes): veja [PostgreSQL em produção](docs/postgresql-producao.md) e o [guia do primeiro deploy](docs/deploy-producao.md). Hospedagem, provedor de pagamento real, emissão fiscal e operação sem internet com sincronização continuam etapas futuras. O comprovante é **não fiscal**. Pix e cartão são registrados manualmente como formas de pagamento, sem cobrança pelo provedor.
+
+## Usuários e acesso
+
+- **Funcionários** (`/funcionarios`, só administrador): cadastrar, editar nome e cargo (administrador, gerente, caixa), bloquear, reativar e encerrar sessões. Mudança de cargo, bloqueio e troca de senha encerram as sessões da pessoa na hora. A loja nunca fica sem um administrador ativo, ninguém altera o próprio acesso, e cada alteração vai para a auditoria.
+- **Convite e senha:** o cadastro não define senha. Ele gera um link de convite (72 horas) que a própria pessoa usa para criar a senha. O administrador também gera links de redefinição (24 horas) para entregar pessoalmente.
+- **Esqueci minha senha** (`/esqueci-senha`): resposta sempre igual, exista a conta ou não. O link chega por e-mail quando houver provedor; o login precisa ser um e-mail. Links têm uso único, guardados apenas como hash e entregues no fragmento da URL (`#token=`), que não aparece em registros do servidor. Redefinir encerra todas as sessões anteriores.
+- **Alterar a própria senha:** botão com ícone de chave no menu, para qualquer cargo. Encerra as outras sessões.
+- **Limites de tentativas** compartilhados entre os processos, no banco: login da loja (10 por conta e 50 por IP em 15 minutos), painel (5 e 20), segundo fator (5), pedidos de redefinição (3 por conta e 10 por IP). Atrás de proxy, configure `PDV_PROXIES_CONFIAVEIS`.
+- **Content-Security-Policy** com nonce a cada resposta: só os scripts da aplicação executam. Os estilos inline continuam permitidos. Veja `PDV_CSP` em `.env.example`.
 
 ## Indicadores de gestão
 
@@ -155,6 +164,9 @@ Os registros antigos mantêm IDs, datas, estoque e valores; operadores históric
 | Abrir/fechar caixa, sangria e reforço | Sim | Sim | Não |
 | Indicadores e relatórios gerenciais | Sim | Sim | Não |
 | Alterar configurações da loja/balança | Sim | Não | Não |
+| Gerenciar funcionários e assinatura da loja | Sim | Não | Não |
+| Ver avisos de vencimento da assinatura | Sim | Sim | Não |
+| Alterar a própria senha | Sim | Sim | Sim |
 
 O caixa aguarda abertura por administrador/gerente. APIs recusam ações sem permissão, mesmo quando chamadas diretamente. Respostas ao caixa omitem custos e margem. Consultas operacionais sem contexto de empresa falham; trocar IDs ou enviar `empresaId` no corpo não concede acesso a outra loja.
 
@@ -195,8 +207,9 @@ O ensaio histórico também continua disponível com `npm run lab:tenancy`; ele 
 ## Próximas etapas comerciais
 
 - Contratar hospedagem e PostgreSQL gerenciado; repetir `npm run test:postgres` num PostgreSQL real (concorrência) e ativar backups e monitoramento.
-- Integrar um provedor real de cobrança (Asaas, Mercado Pago ou outro) à interface já preparada, no sandbox dele; definir tolerância e notificações de vencimento.
-- Gestão de funcionários pela interface e recuperação de senha (tabela de tokens já criada).
+- Integrar um provedor real de cobrança (Asaas, Mercado Pago ou outro) à interface já preparada, no sandbox dele.
+- Integrar um provedor de e-mail transacional (convites, redefinição de senha e avisos de vencimento já usam a interface `ProvedorEmail`).
+- Valores operacionais em centavos inteiros (schema v6): [plano](docs/plano-centavos-v6.md), ainda não iniciado.
 - Integrar emissão fiscal do Paraná com os requisitos do lojista e do contador.
 - Validar impressão, leitores e desempenho no notebook de apresentação.
 

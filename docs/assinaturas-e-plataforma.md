@@ -56,12 +56,26 @@ Continuam liberados: login, consultas, relatórios, histórico, impressão de co
 ### Primeiro acesso
 
 ```bash
-npm run db:init        # atualiza o banco para a versão 4 (backup automático antes)
+npm run db:init        # atualiza o banco para a versão 5 (backup automático antes)
 # preencha ADMIN_NAME, ADMIN_LOGIN e ADMIN_PASSWORD (12–256) no .env
 npm run admin:create
 ```
 
-Abra `/admin/login`. Depois, remova `ADMIN_PASSWORD` do `.env`. Para redefinir a senha e revogar as sessões do painel, use `ADMIN_RESET_EXISTING=true` uma vez.
+Abra `/admin/login`. Depois, remova `ADMIN_PASSWORD` do `.env`. Para redefinir a senha e revogar as sessões do painel, use `ADMIN_RESET_EXISTING=true` uma vez; isso também remove a verificação em duas etapas da conta (recuperação de quem perdeu o aparelho e os códigos).
+
+### Verificação em duas etapas
+
+Em produção (ou com `PDV_ADMIN_2FA_OBRIGATORIO=true`) o painel só abre a tela **Segurança** até a conta cadastrar um aplicativo autenticador (TOTP: Google Authenticator, Microsoft Authenticator, Authy, 1Password e similares). Enquanto isso, as APIs do painel respondem 403 `SEGUNDO_FATOR_PENDENTE`.
+
+- **Cadastro:** a tela mostra a chave para digitar no aplicativo e um link `otpauth://` para o mesmo aparelho (sem QR code nesta versão). O primeiro código confirma o cadastro, gera **10 códigos de recuperação** (mostrados uma vez, com copiar e baixar) e encerra as outras sessões do painel.
+- **Login:** a senha correta não abre o painel. Ela emite um cookie de 5 minutos, válido só em `/api/admin/auth`. A sessão é criada com o código do aplicativo ou com um código de recuperação, e entrar com um código de recuperação leva à tela Segurança.
+- **Proteções:**
+  - O segredo é cifrado com AES-256-GCM. A chave é derivada de `PDV_CHAVE_DADOS` e o id da conta entra como dado associado.
+  - Os códigos de recuperação são guardados como HMAC-SHA256.
+  - Cada código do aplicativo vale uma única vez (passo gravado com atualização condicional).
+  - O segundo fator aceita 5 tentativas em 15 minutos por conta, e a senha pedida para desativar tem o mesmo limite.
+  - Ativação, novos códigos, desativação e o método usado em cada login vão para a auditoria.
+- **Novos códigos e desativação** exigem o código atual; a desativação exige também a senha.
 
 O comando recusa logins que pertencem a lojas: contas operacionais nunca viram SUPER_ADMIN, e o SUPER_ADMIN não entra no PDV das lojas.
 
@@ -83,11 +97,27 @@ O comando recusa logins que pertencem a lojas: contas operacionais nunca viram S
 | Sessão | Registro revogável em `SessaoAdmin`, 4 horas, cookie `HttpOnly` e `SameSite=Strict`. |
 | Autorização | `adminRoute` relê `status` e `roleGlobal` no banco a cada requisição; rebaixar vale imediatamente. |
 | Escrita | `Origin` obrigatório, como nas rotas das lojas. |
-| Login | Mensagem genérica; limite de 5 tentativas por login em 15 minutos. |
+| Login | Mensagem genérica; limite de 5 tentativas por login e 20 por IP em 15 minutos, no banco (vale entre processos). |
+| Segundo fator | TOTP obrigatório em produção, com códigos de recuperação; veja acima. |
+| Interface | 403, falha de rede ou de servidor mostram o motivo com "Tentar novamente" e "Entrar com outra conta" (antes, o painel carregava para sempre). |
 | Auditoria | Toda ação grava `AuditLog` na mesma transação, com autor, papel, IP e navegador; campos com senha/token/segredo são removidos. |
 | Contrato estático | `tests/operational/scope.test.ts` exige `adminRoute` em `/api/admin`, `webhookRoute` em `/api/webhooks` e proíbe que rotas/serviços das lojas importem a camada da plataforma. |
 
-O IP vem de `x-forwarded-for` e só é confiável atrás de um proxy que sobrescreva esse cabeçalho.
+O IP vem de `X-Forwarded-For`: vale o N-ésimo endereço a partir da direita, com N = `PDV_PROXIES_CONFIAVEIS` (padrão 1; 0 desliga os limites por IP). Os endereços à esquerda são informados pelo cliente e são ignorados.
+
+### Regras de cobrança e avisos de vencimento
+
+Em **Regras de cobrança** (`/admin/configuracoes`) o super admin define a antecedência do aviso e a tolerância após o vencimento (0 a 60 dias cada). Os valores ficam no banco (`ConfiguracaoPlataforma`), valem para todas as empresas, são auditados e substituem `PDV_LICENCA_AVISO_DIAS` e `PDV_LICENCA_TOLERANCIA_DIAS`, que passam a ser só os valores iniciais. Cada processo relê a configuração em até 30 segundos; a renovação sempre lê o valor atual.
+
+Os avisos internos (`NotificacaoEmpresa`) aparecem no sino do topo para administrador e gerente:
+
+| Tipo | Quando | Chave (evita duplicar) |
+| --- | --- | --- |
+| `ANTECEDENCIA` | De 1 até N dias civis antes do vencimento (N = antecedência) | `ANTECEDENCIA:licença:dia-do-vencimento` |
+| `VENCIMENTO` | No dia do vencimento | `VENCIMENTO:licença:dia-do-vencimento` |
+| `ATRASO` | Depois do vencimento | `ATRASO:licença:dia-do-vencimento` |
+
+A chave é única por empresa. Chamadas simultâneas não duplicam o aviso, e uma renovação muda o dia do vencimento, marcando como lidos os avisos não lidos do período anterior. Para o administrador, o aviso traz "Pagar agora", que leva à tela Assinatura. `npm run notificacoes:enviar` gera os avisos de todas as empresas e envia por e-mail os pendentes, para os administradores com login em formato de e-mail e para o e-mail da empresa. Cada aviso tem no máximo 5 tentativas, em até 7 dias. Sem provedor de e-mail configurado, nada é enviado e os avisos internos continuam funcionando.
 
 ## Cobrança da mensalidade
 
@@ -171,7 +201,9 @@ Antes de integrar: confirmar tarifas, Pix recorrente, boleto, prazos de compensa
 
 ## Banco de dados
 
-**Versão 4 (esta entrega):** `005_pagamentos_usuarios.sql` adiciona à `CobrancaLicenca` método, link
+**Versão 5:** verificação em duas etapas (`SegundoFatorAdmin`, `CodigoRecuperacaoAdmin`), avisos (`NotificacaoEmpresa`), configuração da plataforma (`ConfiguracaoPlataforma`) e `TokenRedefinicaoSenha.finalidade` (redefinição ou convite). SQLite: `006_seguranca_notificacoes.sql`, com backup `antes-v5-*`; PostgreSQL: `0002_v5.sql`, aplicada como incremento sobre a v4.
+
+**Versão 4:** `005_pagamentos_usuarios.sql` adiciona à `CobrancaLicenca` método, link
 de checkout, Pix copia e cola, dias concedidos, chave de idempotência e datas de cancelamento/estorno;
 `Plano.valorCentavos`; e a tabela `TokenRedefinicaoSenha` (preparada para a recuperação de senha).
 `npm run db:init` atualiza bancos v2 ou v3 publicados com backup `antes-v4-*`. PostgreSQL:
@@ -195,7 +227,7 @@ Implementado nesta versão: migração versionada, instalador, transferência e 
 
 ```bash
 npm run test:plataforma    # regras, exportação e integração com as rotas reais
-npm run test:operational   # inclui atualização v2/v3 → v4 e contrato estático das rotas
+npm run test:operational   # inclui atualização v2/v3/v4 → v5 e contrato estático das rotas
 PDV_TEST_POSTGRES_URL=... npm run test:postgres   # mesma integração no PostgreSQL local + transferência
 npm run test:tenancy
 npm run test:pagamentos
@@ -203,17 +235,18 @@ npm run test:indicadores
 npx tsc --noEmit
 npm run lint
 npm run build
-npm run test:e2e           # inclui tests/browser/plataforma.spec.ts
+npm run test:e2e           # inclui plataforma.spec.ts (com verificação em duas etapas) e csp.spec.ts
 ```
 
 ## Limitações e pendências
 
 - **Cobrança real:** nenhum provedor integrado; os valores dos planos são definidos no painel.
-- **Configuração global:** aviso e tolerância valem para todas as empresas; não há ajuste por cliente.
-- **Sem notificações:** o aviso aparece só dentro do PDV; e-mail/WhatsApp de vencimento não existem.
-- **Sem rotina agendada:** a situação é calculada a cada requisição; nada gera cobranças automaticamente.
-- **Gestão do painel:** não há tela para bloquear empresa (`Empresa.status`), redefinir senha de lojista, gerenciar outros super admins ou desativar planos.
+- **Configuração global:** aviso e tolerância são ajustados no painel, mas valem para todas as empresas; não há ajuste por cliente.
+- **E-mail sem provedor real:** avisos, convites e redefinição de senha usam a interface `ProvedorEmail`; só existe o simulado (fora de produção). WhatsApp não existe.
+- **E-mail pode repetir:** se o envio a um destinatário falhar, a nova tentativa reenvia o aviso a todos os destinatários daquele aviso.
+- **Sem cobrança automática:** a rotina agendada gera avisos, mas nada gera cobranças sozinho.
+- **Gestão do painel:** não há tela para bloquear empresa (`Empresa.status`), gerenciar outros super admins ou desativar planos. A senha dos funcionários é gerida pelo administrador da própria loja (tela Funcionários), não pelo painel.
 - **Exportação:** só vendas. Produtos, estoque e movimentações de caixa ainda não têm exportação.
 - **Reprocessamento:** eventos de webhook com erro ficam registrados, sem botão para reprocessar.
 - **Auditoria:** consulta só pela empresa (últimos 50); não há busca global nem retenção definida.
-- **2FA:** o painel usa apenas senha; recomenda-se segundo fator antes da produção.
+- **2FA:** sem QR code (a chave é digitada ou aberta pelo link `otpauth://`), e sem rotação de `PDV_CHAVE_DADOS`: trocar a chave exige redefinir as contas do painel pelo terminal.

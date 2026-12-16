@@ -8,7 +8,7 @@ desenvolvimento local continuam em SQLite; produção comercial deve usar Postgr
 | Item | SQLite (demo/local) | PostgreSQL (produção) |
 | --- | --- | --- |
 | Schema Prisma | `prisma/schema.prisma` (canônico) | `prisma/postgresql/schema.prisma` (gerado) |
-| Migrações | `prisma/operational-migrations/` (v2 → v3 → v4 incrementais) | `prisma/postgresql/migrations/0001_v4.sql` |
+| Migrações | `prisma/operational-migrations/` (v2 → v3 → v4 → v5 incrementais) | `prisma/postgresql/migrations/0001_v4.sql` + `0002_v5.sql` |
 | Instalador | `scripts/db/migrate.ts` | `scripts/db/postgres.ts` |
 | Marcador de versão | `_PdvSchema` (versão 4) | `_PdvSchema` (versão 4, `provedor = postgresql`) |
 
@@ -17,8 +17,9 @@ desenvolvimento local continuam em SQLite; produção comercial deve usar Postgr
 - O cliente Prisma é gerado para um provedor por vez. `npm run db:generate` (também usado por
   `postinstall` e `build`) escolhe pelo `PDV_DB_PROVIDER` ou, na falta dele, pelo protocolo da
   `DATABASE_URL`. `npm run demo:*` força SQLite.
-- `npm run db:init` detecta o provedor: em PostgreSQL instala o schema v4 **somente em um schema
-  vazio**, dentro de uma transação, com advisory lock contra instaladores concorrentes; se já estiver
+- `npm run db:init` detecta o provedor: em PostgreSQL instala o schema atual (v5) **somente em um schema
+  vazio** (ou aplica os incrementos publicados a um banco já marcado, como v4 → v5, depois do
+  `pg_dump`), dentro de uma transação, com advisory lock contra instaladores concorrentes; se já estiver
   instalado responde `current`; se houver tabelas sem marcador, recusa sem alterar nada.
 
 ## Incompatibilidades tratadas
@@ -43,9 +44,8 @@ desenvolvimento local continuam em SQLite; produção comercial deve usar Postgr
   arredonda ao centavo exato preços, abertura, sangria, reforço e saldo informado.
 - A transferência avisa qualquer valor monetário fora de centavos exatos.
 - **Pendência planejada**: migrar os campos monetários operacionais para centavos inteiros (`Int`)
-  numa versão de schema futura (v5), com migração dupla (SQLite e PostgreSQL), conversão
-  `ROUND(valor * 100)` e ajuste de ~250 pontos de uso em 29 arquivos. Não foi feito agora porque o
-  risco de regressão era maior que o ganho: os valores já são normalizados ao centavo na entrada e nos cálculos.
+  na **v6** (a v5 foi usada pela segurança e pelos avisos). Plano com regras de arredondamento,
+  reconciliação, backup e rollback: [plano-centavos-v6.md](plano-centavos-v6.md).
 
 ## Concorrência e integridade
 
@@ -69,7 +69,7 @@ Ferramenta: `scripts/db/transferir-sqlite-postgres.ts` (`npm run db:transferir`)
 
 1. Agende uma janela sem vendas; pare o aplicativo.
 2. Faça backup do SQLite (copie o arquivo com o app parado ou `VACUUM INTO`).
-3. Atualize o SQLite para a v4: `npm run db:init` com a `DATABASE_URL` do SQLite (gera backup
+3. Atualize o SQLite para a versão atual (v5): `npm run db:init` com a `DATABASE_URL` do SQLite (gera backup
    automático antes de atualizar).
 4. Crie o banco PostgreSQL vazio e um usuário próprio do aplicativo.
 5. Com `DATABASE_URL` apontando para o PostgreSQL: `npm run db:generate` e `npm run db:init`.
@@ -79,7 +79,7 @@ Ferramenta: `scripts/db/transferir-sqlite-postgres.ts` (`npm run db:transferir`)
    vendas, caixa e licenças de uma empresa. Mantenha o SQLite original guardado.
 
 Garantias: origem aberta somente leitura e conferida com `integrity_check` e `foreign_key_check`;
-destino precisa estar vazio e na v4; tudo numa transação; reconciliação de contagens, somas
+destino precisa estar vazio e na mesma versão do schema; tudo numa transação; reconciliação de contagens, somas
 monetárias por empresa e sequência de vendas antes do commit. Sessões, tokens de redefinição e
 controle de tentativas de login não são copiados (todos entram novamente).
 
@@ -98,6 +98,6 @@ controle de tentativas de login não são copiados (todos entram novamente).
 
 - Backup lógico diário: `pg_dump --format=custom --no-owner --file=pdv-AAAAMMDD.dump "$DATABASE_URL_SEM_PARAMETROS_PRISMA"`.
 - Restauração em banco novo e vazio: `pg_restore --no-owner --dbname=<url> pdv-AAAAMMDD.dump`, depois
-  `/api/health/ready` deve responder 200 (schema v4).
+  `/api/health/ready` deve responder 200 (schema v5).
 - Teste a restauração periodicamente em homologação. Prefira também o backup gerenciado/PITR do
   provedor de banco.
