@@ -6,10 +6,10 @@ import type { Prisma } from "@prisma/client";
 import { coreDb } from "@/lib/db-core";
 import { AccessError } from "@/lib/tenant-context";
 import { registrarAuditoria, type Ator } from "@/lib/plataforma/auditoria";
+import { configLicencaAtual, lerConfigLicenca } from "@/lib/plataforma/configuracao";
 import {
   avaliarLicenca,
   calcularRenovacao,
-  configLicenca,
   fimDoDia,
   normalizarStatus,
   DIA_MS,
@@ -31,11 +31,14 @@ export async function situacaoLicencaEmpresa(
   empresaId: string,
   agora = new Date(),
 ): Promise<SituacaoLicenca> {
-  const licenca = await licencaAtual(coreDb, empresaId);
+  const [licenca, config] = await Promise.all([
+    licencaAtual(coreDb, empresaId),
+    configLicencaAtual(),
+  ]);
   return avaliarLicenca(
     licenca && { ...licenca, planoNome: licenca.plano.nome },
     agora,
-    configLicenca(),
+    config,
   );
 }
 
@@ -110,7 +113,8 @@ export async function renovarNaTransacao(
     : atual.plano;
   if (!plano) throw new AccessError("Plano não encontrado.", 404);
   const dias = entrada.dias ?? plano.duracaoDias;
-  const renovacao = calcularRenovacao(atual.expiraEm, dias, agora, configLicenca());
+  // Lida na própria transação: a tolerância vigente decide a base da renovação.
+  const renovacao = calcularRenovacao(atual.expiraEm, dias, agora, await lerConfigLicenca(tx));
   // Compare-and-swap: duas renovações concorrentes (PostgreSQL READ COMMITTED)
   // não podem partir do mesmo vencimento; a perdedora é desfeita e repetida.
   const { count } = await tx.licencaEmpresa.updateMany({

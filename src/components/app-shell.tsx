@@ -22,6 +22,7 @@ import { useState } from "react";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { LicencaAviso } from "@/components/licenca-aviso";
 import { AlterarSenha } from "@/components/alterar-senha";
+import { AvisosAssinatura } from "@/components/avisos-assinatura";
 
 const nav = [
   { href: "/", label: "Dashboard", icon: LayoutDashboard },
@@ -101,6 +102,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           </div>
         </div>
         <div className="flex shrink-0 items-center gap-2">
+          <AvisosAssinatura />
           <ThemeToggle />
           <button
             type="button"

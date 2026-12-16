@@ -2,8 +2,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   avaliarLicenca,
+  avisoDeVencimento,
   calcularRenovacao,
   configLicenca,
+  diasCivisAte,
   fimDoDia,
   normalizarStatus,
   type ConfigLicenca,
@@ -118,4 +120,46 @@ test("fim do dia usa o calendário de São Paulo, inclusive perto da meia-noite 
     fimDoDia(new Date("2027-01-21T01:30:00Z")).toISOString(),
     "2027-01-21T02:59:59.999Z",
   );
+});
+
+test("avisos: três dias civis antes, no dia do vencimento e depois do atraso", () => {
+  const l = { id: "lic1", status: "ATIVA", expiraEm: vence };
+  const tipo = (iso: string, config = padrao) => avisoDeVencimento(l, em(iso), config)?.tipo ?? null;
+  // 20/01 é o vencimento (São Paulo). 16/01 à noite ainda é cedo; 17/01 já é "3 dias antes".
+  assert.equal(tipo("2027-01-16T23:59:00-03:00"), null);
+  assert.equal(tipo("2027-01-17T00:00:00-03:00"), "LICENCA_ANTECEDENCIA");
+  assert.equal(tipo("2027-01-19T23:00:00-03:00"), "LICENCA_ANTECEDENCIA");
+  assert.equal(tipo("2027-01-20T00:00:00-03:00"), "LICENCA_VENCIMENTO");
+  assert.equal(tipo("2027-01-20T23:59:59-03:00"), "LICENCA_VENCIMENTO");
+  assert.equal(tipo("2027-01-21T00:00:00-03:00"), "LICENCA_ATRASO");
+  assert.equal(tipo("2027-03-01T12:00:00-03:00"), "LICENCA_ATRASO");
+  // Perto da meia-noite UTC o dia civil é o de São Paulo.
+  assert.equal(tipo("2027-01-20T01:30:00Z"), "LICENCA_ANTECEDENCIA");
+  assert.equal(tipo("2027-01-20T03:30:00Z"), "LICENCA_VENCIMENTO");
+  // Antecedência configurável; 0 desliga só o aviso antecipado.
+  assert.equal(tipo("2027-01-13T10:00:00-03:00", { ...padrao, avisoDias: 7 }), "LICENCA_ANTECEDENCIA");
+  assert.equal(tipo("2027-01-19T10:00:00-03:00", { ...padrao, avisoDias: 0 }), null);
+  assert.equal(tipo("2027-01-20T10:00:00-03:00", { ...padrao, avisoDias: 0 }), "LICENCA_VENCIMENTO");
+  assert.equal(diasCivisAte(vence, em("2027-01-17T00:00:00-03:00")), 3);
+  assert.equal(diasCivisAte(vence, em("2027-01-22T09:00:00-03:00")), -2);
+});
+
+test("avisos: chave única por tipo e período, textos com datas absolutas e tolerância", () => {
+  const l = { id: "lic1", status: "ATIVA", expiraEm: vence };
+  const a = avisoDeVencimento(l, em("2027-01-18T08:00:00-03:00"), padrao);
+  const b = avisoDeVencimento(l, em("2027-01-19T18:00:00-03:00"), padrao);
+  assert.equal(a?.chave, "LICENCA_ANTECEDENCIA:lic1:2027-01-20");
+  assert.equal(a?.chave, b?.chave, "mesmo período: mesmo aviso");
+  assert.match(a?.titulo ?? "", /20\/01\/2027/);
+  // Renovação muda o vencimento e, com ele, o período.
+  const renovada = avisoDeVencimento({ ...l, expiraEm: new Date("2027-02-19T23:59:59.999-03:00") }, em("2027-02-17T08:00:00-03:00"), padrao);
+  assert.equal(renovada?.chave, "LICENCA_ANTECEDENCIA:lic1:2027-02-19");
+  const tolerancia = avisoDeVencimento(l, em("2027-01-21T10:00:00-03:00"), comTolerancia);
+  assert.match(tolerancia?.mensagem ?? "", /continua liberado até 22\/01\/2027/);
+  const bloqueada = avisoDeVencimento(l, em("2027-01-21T10:00:00-03:00"), padrao);
+  assert.match(bloqueada?.mensagem ?? "", /bloqueadas até a confirmação do pagamento/);
+  // Suspensa, cancelada ou sem licença: não é aviso de pagamento.
+  for (const status of ["SUSPENSA", "CANCELADA", "BLOQUEADA"])
+    assert.equal(avisoDeVencimento({ ...l, status }, em("2027-01-20T10:00:00-03:00"), padrao), null);
+  assert.equal(avisoDeVencimento(null, em("2027-01-20T10:00:00-03:00"), padrao), null);
 });

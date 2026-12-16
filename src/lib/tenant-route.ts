@@ -15,8 +15,8 @@ export const ADMINS: readonly Cargo[] = ["ADMINISTRADOR"];
 /**
  * Escritas liberadas com licença vencida, suspensa ou cancelada: encerrar o caixa
  * do dia, sair, pagar a mensalidade (checkout e simulador local, que não liberam
- * nada sozinhos) e medidas de segurança (trocar a própria senha, bloquear um
- * funcionário e encerrar sessões). Leituras (histórico, relatórios, exportação)
+ * nada sozinhos), marcar avisos como lidos e medidas de segurança (trocar a
+ * própria senha, bloquear um funcionário e encerrar sessões). Leituras (histórico, relatórios, exportação)
  * seguem liberadas. Qualquer outra escrita, inclusive de rotas novas, é recusada
  * (fail-closed).
  */
@@ -26,6 +26,7 @@ export const ESCRITAS_SEM_LICENCA: ReadonlySet<string> = new Set([
   "/api/assinatura/checkout",
   "/api/assinatura/simulador",
   "/api/conta/senha",
+  "/api/notificacoes/lidas",
 ]);
 const SEGURANCA_SEM_LICENCA = /^\/api\/funcionarios\/[^/]+\/(bloquear|encerrar-sessoes)$/;
 export function assertLicenca(req: Request, context: TenantContext) {

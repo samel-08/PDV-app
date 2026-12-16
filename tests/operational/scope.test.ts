@@ -67,6 +67,14 @@ test("todas as APIs operacionais exigem o wrapper; acesso global é reservado", 
         assert.equal(modulo, "@/lib/plataforma/assinatura-lojista", file);
       continue;
     }
+    if (file.includes("/api/notificacoes/")) {
+      // Avisos de vencimento: administrador e gerente, só pela fachada estreita.
+      assert.match(text, /return tenantRoute\(req, MANAGERS,/, file);
+      assert.doesNotMatch(text, /db-core|PrismaClient|\$queryRaw|\$executeRaw|@\/lib\/db"/, file);
+      for (const [, modulo] of text.matchAll(/from "(@\/lib\/plataforma[^"]*)"/g))
+        assert.equal(modulo, "@/lib/plataforma/notificacoes-lojista", file);
+      continue;
+    }
     if (file.includes("/api/funcionarios/") || file.includes("/api/conta/")) {
       // Gestão de acessos: funcionários só pelo ADMINISTRADOR; a própria conta por
       // qualquer cargo. Sempre pela fachada estreita, com a empresa da sessão.

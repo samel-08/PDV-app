@@ -182,3 +182,63 @@ export function calcularRenovacao(
     expiraEm: fimDoDia(new Date(base.getTime() + dias * DIA_MS)),
   };
 }
+
+export type TipoAviso = "LICENCA_ANTECEDENCIA" | "LICENCA_VENCIMENTO" | "LICENCA_ATRASO";
+export type AvisoVencimento = { tipo: TipoAviso; chave: string; titulo: string; mensagem: string };
+
+/** Dias civis (São Paulo) de hoje até a data; negativos no passado. */
+export function diasCivisAte(data: Date, agora: Date) {
+  return Math.round(
+    (Date.parse(`${diaNoFuso(data)}T00:00:00Z`) - Date.parse(`${diaNoFuso(agora)}T00:00:00Z`)) / DIA_MS,
+  );
+}
+
+/** Período de cobrança de uma licença: muda quando o vencimento muda (renovação). */
+export function periodoDaLicenca(licenca: { id: string; expiraEm: Date }) {
+  return `${licenca.id}:${diaNoFuso(licenca.expiraEm)}`;
+}
+
+/**
+ * Aviso de pagamento devido agora, se houver: antecedência (a partir de
+ * avisoDias dias civis antes do vencimento), dia do vencimento e atraso. A
+ * chave é única por tipo e período, então cada aviso nasce no máximo uma vez
+ * por renovação. Licenças suspensas ou canceladas não geram aviso de pagamento.
+ * Os textos usam datas absolutas: continuam corretos quando lidos dias depois.
+ */
+export function avisoDeVencimento(
+  licenca: { id: string; status: string; expiraEm: Date } | null,
+  agora: Date,
+  config: ConfigLicenca,
+): AvisoVencimento | null {
+  if (!licenca || normalizarStatus(licenca.status) !== "ATIVA") return null;
+  const periodo = periodoDaLicenca(licenca);
+  const vencimento = dataBr(licenca.expiraEm);
+  if (agora.getTime() > licenca.expiraEm.getTime()) {
+    const bloqueio = new Date(licenca.expiraEm.getTime() + config.toleranciaDias * DIA_MS);
+    return {
+      tipo: "LICENCA_ATRASO",
+      chave: `LICENCA_ATRASO:${periodo}`,
+      titulo: `Assinatura vencida em ${vencimento}`,
+      mensagem:
+        agora.getTime() <= bloqueio.getTime()
+          ? `O sistema continua liberado até ${dataBr(bloqueio)}. Pague a mensalidade para evitar o bloqueio de novas vendas.`
+          : "Novas vendas e alterações estão bloqueadas até a confirmação do pagamento. Histórico, exportação e fechamento de caixa continuam disponíveis.",
+    };
+  }
+  const dias = diasCivisAte(licenca.expiraEm, agora);
+  if (dias <= 0)
+    return {
+      tipo: "LICENCA_VENCIMENTO",
+      chave: `LICENCA_VENCIMENTO:${periodo}`,
+      titulo: `Assinatura vence hoje, ${vencimento}`,
+      mensagem: "Pague agora para continuar vendendo sem interrupção.",
+    };
+  if (dias <= config.avisoDias)
+    return {
+      tipo: "LICENCA_ANTECEDENCIA",
+      chave: `LICENCA_ANTECEDENCIA:${periodo}`,
+      titulo: `Assinatura vence em ${vencimento}`,
+      mensagem: "Pague a mensalidade com antecedência para evitar a restrição do sistema.",
+    };
+  return null;
+}
