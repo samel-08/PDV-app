@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { headers } from "next/headers";
 import { Inter } from "next/font/google";
 import "./globals.css";
 import { Providers } from "@/components/providers";
@@ -11,11 +12,16 @@ export const metadata: Metadata = {
   description: "Sistema de ponto de venda para pequeno e médio comércio",
 };
 
-export default function RootLayout({ children }: { children: React.ReactNode }) {
+/**
+ * Lê o nonce da Content-Security-Policy desta resposta (middleware): o script
+ * do tema precisa dele. Por isso as páginas são renderizadas a cada pedido.
+ */
+export default async function RootLayout({ children }: { children: React.ReactNode }) {
+  const nonce = (await headers()).get("x-nonce") ?? undefined;
   return (
     <html lang="pt-BR" suppressHydrationWarning>
       <body className={`${inter.className} min-h-dvh`}>
-        <Providers>{children}</Providers>
+        <Providers nonce={nonce}>{children}</Providers>
       </body>
     </html>
   );

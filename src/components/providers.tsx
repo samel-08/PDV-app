@@ -12,7 +12,7 @@ import { ToastProvider } from "@/contexts/toast-context";
  * - cache mais longo = menos requisições repetidas
  * - sem refetch ao focar janela (evita picos ao alternar terminal/navegador)
  */
-export function Providers({ children }: { children: React.ReactNode }) {
+export function Providers({ children, nonce }: { children: React.ReactNode; nonce?: string }) {
   const [client] = useState(
     () =>
       new QueryClient({
@@ -38,6 +38,7 @@ export function Providers({ children }: { children: React.ReactNode }) {
         defaultTheme="system"
         enableSystem
         disableTransitionOnChange
+        nonce={nonce}
       >
         <ToastProvider>
           <SessionGate>{children}</SessionGate>

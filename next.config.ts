@@ -26,8 +26,8 @@ const nextConfig: NextConfig = {
     ],
   },
   serverExternalPackages: ["csv-parse"],
-  // Cabeçalhos de segurança básicos. HSTS fica no proxy HTTPS (docs/deploy-producao.md);
-  // uma Content-Security-Policy completa está registrada como pendência.
+  // Cabeçalhos de segurança fixos. A Content-Security-Policy tem nonce por resposta e
+  // fica no middleware (src/lib/csp.ts); HSTS fica no proxy HTTPS (docs/deploy-producao.md).
   async headers() {
     return [
       {
