@@ -8,6 +8,7 @@ import { assertOrigin } from "@/lib/tenant-route";
 import { AccessError } from "@/lib/tenant-context";
 import { ADMIN_COOKIE, readAdminJwt } from "@/lib/plataforma/admin-sessao";
 import type { Ator } from "@/lib/plataforma/auditoria";
+import { ipCliente } from "@/lib/ip-cliente";
 
 export type AdminContext = Ator & {
   usuarioId: string;
@@ -19,8 +20,8 @@ export type AdminContext = Ator & {
 
 export function origemCliente(req: Request) {
   return {
-    // Só é confiável atrás de um proxy que sobrescreva o cabeçalho; serve à auditoria.
-    ip: req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || null,
+    // Endereço visto pelo proxy confiável (PDV_PROXIES_CONFIAVEIS), não o informado pelo cliente.
+    ip: ipCliente(req),
     userAgent: req.headers.get("user-agent"),
   };
 }

@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { randomUUID, createHash } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { coreDb } from "@/lib/db-core";
 import { hashPassword, verifyPassword } from "@/lib/password";
@@ -10,6 +10,8 @@ import {
   sessionCookieOptions,
 } from "@/lib/auth-session";
 import { assertOrigin } from "@/lib/tenant-route";
+import { ipCliente } from "@/lib/ip-cliente";
+import { LIMITES, registrarTentativa } from "@/lib/plataforma/limites";
 import { AccessError, CARGOS, type Cargo } from "@/lib/tenant-context";
 
 export const runtime = "nodejs";
@@ -23,23 +25,19 @@ export async function POST(req: Request) {
     assertOrigin(req);
     const body = bodySchema.parse(await req.json());
     const email = body.usuario.toLowerCase();
-    const id = createHash("sha256").update(email).digest("hex");
     const now = new Date();
-    const windowStart = new Date(now.getTime() - 15 * 60_000);
-    await coreDb.loginThrottle.deleteMany({
-      where: { janelaEm: { lt: windowStart } },
-    });
-    const attempt = await coreDb.loginThrottle.upsert({
-      where: { id },
-      create: { id, tentativas: 1, janelaEm: now },
-      update: { tentativas: { increment: 1 } },
-    });
-    if (attempt.tentativas > 10)
+    // Por conta (10 em 15 min) e por IP do cliente (50 em 15 min).
+    const [regraConta, ...regrasIp] = LIMITES.loginLoja(email, ipCliente(req));
+    const limite = await registrarTentativa([regraConta, ...regrasIp], now);
+    if (limite.bloqueado)
       return NextResponse.json(
-        { error: "Muitas tentativas. Aguarde 15 minutos." },
+        { error: "Muitas tentativas. Aguarde alguns minutos e tente de novo." },
         {
           status: 429,
-          headers: { "Retry-After": "900", "Cache-Control": "no-store" },
+          headers: {
+            "Retry-After": String(limite.retryAfterSec),
+            "Cache-Control": "no-store",
+          },
         },
       );
     const user = await coreDb.usuario.findUnique({
@@ -84,7 +82,7 @@ export async function POST(req: Request) {
       sessaoId,
     });
     await coreDb.$transaction([
-      coreDb.loginThrottle.deleteMany({ where: { id } }),
+      coreDb.loginThrottle.deleteMany({ where: { id: regraConta.chave } }),
       coreDb.sessaoUsuario.deleteMany({
         where: { usuarioId: user.id, expiraEm: { lt: now } },
       }),
