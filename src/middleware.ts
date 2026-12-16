@@ -22,6 +22,11 @@ export async function middleware(req: NextRequest) {
     return NextResponse.next();
   }
 
+  // Health checks do orquestrador/proxy: sem sessão e sem dados sensíveis.
+  if (pathname === "/api/health" || pathname === "/api/health/ready") {
+    return NextResponse.next();
+  }
+
   // Webhooks de cobrança: sem cookie; a rota valida a assinatura do provedor.
   if (pathname.startsWith("/api/webhooks/")) {
     return NextResponse.next();

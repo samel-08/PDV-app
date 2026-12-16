@@ -14,12 +14,15 @@ export const MANAGERS: readonly Cargo[] = ["ADMINISTRADOR", "GERENTE"];
 export const ADMINS: readonly Cargo[] = ["ADMINISTRADOR"];
 /**
  * Escritas liberadas com licença vencida, suspensa ou cancelada: encerrar o caixa
- * do dia e sair. Leituras (histórico, relatórios, exportação) seguem liberadas.
+ * do dia, sair e pagar a mensalidade (checkout e simulador local, que não liberam
+ * nada sozinhos). Leituras (histórico, relatórios, exportação) seguem liberadas.
  * Qualquer outra escrita, inclusive de rotas novas, é recusada (fail-closed).
  */
 export const ESCRITAS_SEM_LICENCA: ReadonlySet<string> = new Set([
   "/api/caixa/fechar",
   "/api/auth/logout",
+  "/api/assinatura/checkout",
+  "/api/assinatura/simulador",
 ]);
 export function assertLicenca(req: Request, context: TenantContext) {
   if (!context.licenca?.restrita) return;

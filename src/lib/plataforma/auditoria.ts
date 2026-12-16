@@ -3,7 +3,7 @@ import type { Prisma } from "@prisma/client";
 /** Quem executou: administrador da plataforma ou processo automático (webhook). */
 export type Ator = {
   usuarioId: string | null;
-  papel: "SUPER_ADMIN" | "SISTEMA";
+  papel: "SUPER_ADMIN" | "SISTEMA" | "LOJISTA";
   ip?: string | null;
   userAgent?: string | null;
 };

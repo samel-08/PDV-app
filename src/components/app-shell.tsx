@@ -5,6 +5,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
   Banknote,
+  CreditCard,
   FileSpreadsheet,
   LayoutDashboard,
   LogOut,
@@ -28,6 +29,7 @@ const nav = [
   { href: "/caixa", label: "Controle de caixa", icon: Banknote },
   { href: "/historico", label: "Histórico de vendas", icon: ReceiptText },
   { href: "/configuracoes", label: "Configurações", icon: Settings },
+  { href: "/assinatura", label: "Assinatura", icon: CreditCard },
 ];
 
 export function AppShell({ children }: { children: React.ReactNode }) {
@@ -49,7 +51,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           session?.cargo === "CAIXA"
             ? ["/pdv", "/historico"].includes(item.href)
             : session?.cargo === "GERENTE"
-              ? item.href !== "/configuracoes"
+              ? !["/configuracoes", "/assinatura"].includes(item.href)
               : true,
         )
         .map((item) => {

@@ -1,11 +1,13 @@
 "use client";
 
+import Link from "next/link";
 import { AlertTriangle, Lock } from "lucide-react";
 import { useSession } from "@/components/session-gate";
 
 /** Aviso de vencimento/restrição calculado pelo servidor; a interface só exibe. */
 export function LicencaAviso() {
-  const licenca = useSession()?.licenca;
+  const session = useSession();
+  const licenca = session?.licenca;
   if (!licenca?.mensagem) return null;
   const Icone = licenca.restrita ? Lock : AlertTriangle;
   return (
@@ -20,7 +22,17 @@ export function LicencaAviso() {
     >
       <div className="mx-auto flex max-w-7xl items-start gap-2">
         <Icone className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
-        <p>{licenca.mensagem}</p>
+        <p>
+          {licenca.mensagem}
+          {session?.cargo === "ADMINISTRADOR" ? (
+            <>
+              {" "}
+              <Link href="/assinatura" className="font-medium underline underline-offset-2">
+                Ver assinatura
+              </Link>
+            </>
+          ) : null}
+        </p>
       </div>
     </div>
   );

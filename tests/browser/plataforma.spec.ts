@@ -49,6 +49,11 @@ test("painel da plataforma: separado das lojas e licença aplicada no servidor",
     expect(bloqueio.status()).toBe(402);
     expect((await bloqueio.json()).codigo).toBe("LICENCA_RESTRITA");
     expect((await loja.request.get("/api/vendas/exportar")).status()).toBe(200);
+    // O administrador da loja chega à assinatura pelo aviso; sem provedor habilitado não há pagamento online.
+    await pagina.getByRole("link", { name: "Ver assinatura" }).click();
+    await expect(pagina.getByRole("heading", { name: "Assinatura" })).toBeVisible();
+    await expect(pagina.getByText("Pagamento online indisponível", { exact: false })).toBeVisible();
+    await expect(pagina.getByRole("button", { name: /Pagar com/ })).toHaveCount(0);
 
     await admin.getByRole("button", { name: "Reativar" }).click();
     await expect(admin.locator("[data-estado]").first()).toHaveAttribute("data-estado", "ATIVA");

@@ -24,15 +24,29 @@ export function assinarCorpoSimulado(corpo: string, segredo: string) {
 
 const corpoSimulado = z.object({
   id: z.string().min(8).max(100),
-  tipo: z.enum(["PAGAMENTO_CONFIRMADO", "PAGAMENTO_CANCELADO"]),
+  tipo: z.enum([
+    "PAGAMENTO_CONFIRMADO",
+    "PAGAMENTO_CANCELADO",
+    "PAGAMENTO_EXPIRADO",
+    "PAGAMENTO_ESTORNADO",
+  ]),
   cobranca: z.string().min(8).max(100),
   valorCentavos: z.number().int().positive().optional(),
 });
 
 export const provedorSimulado: ProvedorCobranca = {
   codigo: "SIMULADO",
-  async criarCobranca() {
-    return { providerRef: `sim_${randomUUID()}`, urlPagamento: null };
+  metodos: ["PIX", "CARTAO"],
+  async criarCobranca({ metodo }) {
+    const providerRef = `sim_${randomUUID()}`;
+    // Valores visivelmente fictícios: não são um BR Code nem um checkout real.
+    return metodo === "PIX"
+      ? {
+          providerRef,
+          checkoutUrl: null,
+          pixCopiaECola: `SIMULADO-PIX-${providerRef}-SEM-VALOR-REAL`,
+        }
+      : { providerRef, checkoutUrl: null, pixCopiaECola: null };
   },
   interpretarWebhook(corpoBruto, headers): EventoPagamento {
     const segredo = segredoWebhook();

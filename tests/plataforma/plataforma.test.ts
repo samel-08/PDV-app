@@ -1,13 +1,13 @@
 /**
- * Integração com as rotas reais, num SQLite descartável: licença aplicada no
+ * Integração com as rotas reais, num banco descartável (SQLite, ou PostgreSQL
+ * com PDV_TEST_POSTGRES_URL via npm run test:postgres): licença aplicada no
  * backend, painel da plataforma protegido e cobrança simulada idempotente.
  */
 import assert from "node:assert/strict";
 import test from "node:test";
 import { randomBytes, randomUUID } from "node:crypto";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
 import { PrismaClient } from "@prisma/client";
+import { criarBancoTeste } from "../helpers/banco-teste";
 
 const ORIGIN = "http://pdv.teste";
 process.env.PDV_SESSION_SECRET = randomBytes(32).toString("hex");
@@ -46,15 +46,10 @@ function cookieDe(response: Response, nome: string) {
 }
 
 test("plataforma: licenças, painel Super Admin e cobrança simulada", async (t) => {
-  const parent = resolve("work/operational-tests");
-  await mkdir(parent, { recursive: true });
-  const directory = await mkdtemp(join(parent, "plataforma-"));
-  const file = join(directory, "fixture.db");
-  await writeFile(file, "");
-  const url = `file:${file.replaceAll("\\", "/")}`;
+  const banco = await criarBancoTeste("plataforma");
+  const url = banco.url;
   process.env.DATABASE_URL = url;
   const setup = new PrismaClient({ datasources: { db: { url } } });
-  const { prepareDatabase } = await import("../../scripts/db/migrate");
   const { provision, provisionSuperAdmin } = await import("../../scripts/provision");
   const { coreDb } = await import("../../src/lib/db-core");
   const { createSessionJwt } = await import("../../src/lib/auth-session");
@@ -81,7 +76,7 @@ test("plataforma: licenças, painel Super Admin e cobrança simulada", async (t)
     webhook: await import("../../src/app/api/webhooks/pagamentos/[provedor]/route"),
   };
   try {
-    await prepareDatabase(setup);
+    await banco.preparar(setup);
     const a = await provision(setup, { empresaId: "loja_a", empresaNome: "Loja A", nome: "Dono A", email: "dono.a@example.invalid", password: SENHA });
     const b = await provision(setup, { empresaId: "loja_b", empresaNome: "Loja B", nome: "Dono B", email: "dono.b@example.invalid", password: SENHA });
     const caixaA = await provision(setup, { empresaId: "loja_a", nome: "Caixa A", email: "caixa.a@example.invalid", password: SENHA, cargo: "CAIXA" });
@@ -308,9 +303,143 @@ test("plataforma: licenças, painel Super Admin e cobrança simulada", async (t)
       // Mensalidade nunca vira pagamento de venda do lojista.
       assert.equal(await coreDb.pagamentoVenda.count(), pagamentosVenda);
     });
+
+    await t.test("checkout do lojista: Pix/cartão, idempotência, estados, estorno e isolamento", async () => {
+      const r = {
+        resumo: await import("../../src/app/api/assinatura/route"),
+        checkout: await import("../../src/app/api/assinatura/checkout/route"),
+        simulador: await import("../../src/app/api/assinatura/simulador/route"),
+        plano: await import("../../src/app/api/admin/planos/[id]/route"),
+      };
+      const pagamentosVenda = await coreDb.pagamentoVenda.count();
+      const checkout = (cookie: string, metodo: string, chave: string) =>
+        r.checkout.POST(pedido("/api/assinatura/checkout", { method: "POST", cookie, body: { metodo, chaveIdempotencia: chave } }));
+      const simular = (cookie: string, cobrancaId: string, acao: string) =>
+        r.simulador.POST(pedido("/api/assinatura/simulador", { method: "POST", cookie, body: { cobrancaId, acao } }));
+      const resultado = async (resposta: Promise<Response>) => (await (await resposta).json()).resultado;
+      const expira = async () =>
+        (await coreDb.licencaEmpresa.findFirstOrThrow({ where: { empresaId: "loja_a" }, orderBy: [{ createdAt: "desc" }, { id: "desc" }] })).expiraEm.getTime();
+      const status = async (id: string) => (await coreDb.cobrancaLicenca.findUniqueOrThrow({ where: { id } })).status;
+
+      // Sem preço no plano não há checkout: o valor nunca vem do navegador.
+      assert.equal((await checkout(lojaA, "PIX", "chave_sem_preco_0001")).status, 409);
+      // Somente o ADMINISTRADOR da empresa.
+      assert.equal((await r.resumo.GET(pedido("/api/assinatura", { cookie: operadorA }))).status, 403);
+      assert.equal((await checkout(operadorA, "PIX", "chave_operador_0001")).status, 403);
+      assert.equal((await checkout(lojaA, "BOLETO", "chave_boleto_000001")).status, 400);
+      // Preço definido pelo Super Admin; cookie de loja não altera plano.
+      assert.equal((await r.plano.PATCH(pedido(`/api/admin/planos/${planoId}`, { method: "PATCH", cookie: lojaA, body: { valorCentavos: 100 } }), params({ id: planoId }))).status, 401);
+      assert.equal((await r.plano.PATCH(admin(`/api/admin/planos/${planoId}`, "PATCH", { valorCentavos: 8_990 }), params({ id: planoId }))).status, 200);
+      assert.equal(await coreDb.auditLog.count({ where: { acao: "PLANO_ALTERADO" } }), 1);
+
+      // Pix: mesma chave = mesma cobrança; nova chave reaproveita a pendente válida.
+      const pix = await checkout(lojaA, "PIX", "chave_pix_a_000001");
+      assert.equal(pix.status, 201);
+      const cobrancaPix = await pix.json();
+      assert.match(cobrancaPix.pixCopiaECola, /^SIMULADO-PIX-/);
+      assert.equal((await (await checkout(lojaA, "PIX", "chave_pix_a_000001")).json()).id, cobrancaPix.id);
+      assert.equal((await (await checkout(lojaA, "PIX", "chave_pix_a_000002")).json()).id, cobrancaPix.id);
+      // Duplo clique simultâneo no cartão gera uma única cobrança.
+      const [p1, p2] = await Promise.all([checkout(lojaA, "CARTAO", "chave_cartao_00001"), checkout(lojaA, "CARTAO", "chave_cartao_00001")]);
+      const cartao = await p1.json();
+      assert.equal((await p2.json()).id, cartao.id);
+      assert.equal(cartao.pixCopiaECola, null);
+      assert.equal(await coreDb.cobrancaLicenca.count({ where: { empresaId: "loja_a", status: "PENDENTE" } }), 2);
+
+      // Outra empresa não vê nem altera a cobrança de A.
+      assert.equal((await simular(lojaB, cobrancaPix.id, "aprovar")).status, 404);
+      const resumoB = await (await r.resumo.GET(pedido("/api/assinatura", { cookie: lojaB }))).json();
+      assert.ok(resumoB.cobrancas.every((c: { id: string }) => c.id !== cobrancaPix.id));
+
+      // Consultar o status (polling do navegador) não altera nada.
+      const antes = await expira();
+      const resumoA = await (await r.resumo.GET(pedido("/api/assinatura", { cookie: lojaA }))).json();
+      assert.equal(resumoA.plano.valorCentavos, 8_990);
+      assert.equal(await expira(), antes);
+      assert.equal(await status(cobrancaPix.id), "PENDENTE");
+
+      // Aprovação do provedor (simulado, mesmo caminho do webhook) renova e guarda os dias.
+      assert.equal(await resultado(simular(lojaA, cobrancaPix.id, "aprovar")), "PROCESSADO");
+      const pago = await coreDb.cobrancaLicenca.findUniqueOrThrow({ where: { id: cobrancaPix.id } });
+      assert.equal(pago.status, "PAGO");
+      assert.equal(pago.diasConcedidos, 30);
+      assert.equal(Math.round(((await expira()) - antes) / DIA), 30);
+
+      // Estorno devolve exatamente os dias; repetir ou confirmar de novo não muda nada.
+      assert.equal(await resultado(simular(lojaA, cobrancaPix.id, "estornar")), "PROCESSADO");
+      assert.equal(await status(cobrancaPix.id), "ESTORNADO");
+      assert.equal(await expira(), antes);
+      await simular(lojaA, cobrancaPix.id, "estornar");
+      assert.equal(await resultado(simular(lojaA, cobrancaPix.id, "aprovar")), "JA_PAGA");
+      assert.equal(await expira(), antes);
+      assert.equal(await coreDb.auditLog.count({ where: { acao: "LICENCA_DIAS_ESTORNADOS", empresaId: "loja_a" } }), 1);
+
+      // Cartão expirado: confirmação tardia do provedor ainda é aceita.
+      assert.equal(await resultado(simular(lojaA, cartao.id, "expirar")), "PROCESSADO");
+      assert.equal(await status(cartao.id), "EXPIRADO");
+      assert.equal(await resultado(simular(lojaA, cartao.id, "aprovar")), "PROCESSADO");
+      assert.equal(Math.round(((await expira()) - antes) / DIA), 30);
+
+      // Recusada: pagamento posterior vai para conferência manual, sem renovar.
+      const recusada = await (await checkout(lojaA, "PIX", "chave_pix_a_000003")).json();
+      assert.notEqual(recusada.id, cobrancaPix.id);
+      await simular(lojaA, recusada.id, "recusar");
+      assert.equal(await status(recusada.id), "CANCELADO");
+      assert.equal(await resultado(simular(lojaA, recusada.id, "aprovar")), "IGNORADO");
+      assert.equal(Math.round(((await expira()) - antes) / DIA), 30);
+
+      // Duas confirmações simultâneas (eventos distintos) renovam uma única vez.
+      const dupla = await (await checkout(lojaA, "PIX", "chave_pix_a_000004")).json();
+      const base = await expira();
+      const respostas = await Promise.all([simular(lojaA, dupla.id, "aprovar"), simular(lojaA, dupla.id, "aprovar")]);
+      assert.deepEqual(respostas.map((x) => x.status), [200, 200]);
+      assert.equal(Math.round(((await expira()) - base) / DIA), 30);
+
+      // Com a licença restrita, pagar continua possível (rota liberada).
+      await coreDb.licencaEmpresa.updateMany({ where: { empresaId: "loja_a" }, data: { expiraEm: new Date(Date.now() - 60 * DIA) } });
+      assert.equal((await situacao(lojaA)).restrita, true);
+      const restrita = await checkout(lojaA, "CARTAO", "chave_restrita_0001");
+      assert.equal(restrita.status, 201);
+      const pendenteRestrita = await restrita.json();
+      // Simulador desligado (produção): 503 e nenhuma mudança.
+      process.env.PDV_PAGAMENTO_SIMULADO = "false";
+      try {
+        assert.equal((await simular(lojaA, pendenteRestrita.id, "aprovar")).status, 503);
+      } finally {
+        process.env.PDV_PAGAMENTO_SIMULADO = "true";
+      }
+      assert.equal(await status(pendenteRestrita.id), "PENDENTE");
+      assert.equal(await resultado(simular(lojaA, pendenteRestrita.id, "aprovar")), "PROCESSADO");
+      assert.equal((await situacao(lojaA)).estado, "ATIVA");
+      assert.equal(await coreDb.pagamentoVenda.count(), pagamentosVenda);
+    });
+
+    await t.test("health checks: liveness, readiness e configuração de produção", async () => {
+      const vivo = await import("../../src/app/api/health/route");
+      const pronto = await import("../../src/app/api/health/ready/route");
+      const { problemasDeConfiguracao } = await import("../../src/lib/plataforma/saude");
+      assert.equal((await vivo.GET()).status, 200);
+      const resposta = await pronto.GET();
+      assert.equal(resposta.status, 200);
+      assert.deepEqual((await resposta.json()).verificacoes, { banco: "ok", schema: "ok", configuracao: "ok" });
+      const producao = {
+        NODE_ENV: "production",
+        PDV_SESSION_SECRET: "x".repeat(64),
+        APP_ORIGIN: "https://pdv.exemplo.invalid",
+        PDV_COOKIE_SECURE: "true",
+        DATABASE_URL: "postgresql://app@db.exemplo.invalid/pdv",
+        PDV_PAGAMENTO_SIMULADO: "false",
+      } as NodeJS.ProcessEnv;
+      assert.deepEqual(problemasDeConfiguracao(producao), []);
+      assert.deepEqual(problemasDeConfiguracao({ ...producao, PDV_PAGAMENTO_SIMULADO: "true" }), ["PDV_PAGAMENTO_SIMULADO"]);
+      assert.deepEqual(
+        problemasDeConfiguracao({ ...producao, APP_ORIGIN: "http://x", PDV_COOKIE_SECURE: "false", DATABASE_URL: "file:./a.db" }).sort(),
+        ["APP_ORIGIN", "DATABASE_URL", "PDV_COOKIE_SECURE"],
+      );
+    });
   } finally {
     await setup.$disconnect();
     await coreDb.$disconnect();
-    await rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    await banco.remover();
   }
 });

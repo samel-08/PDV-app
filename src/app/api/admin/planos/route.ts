@@ -6,7 +6,7 @@ export async function GET(req: Request) {
   return adminRoute(req, async () => NextResponse.json(await listarPlanos()));
 }
 
-/** Plano define duração; preço é informado em cada cobrança e não é fixado aqui. */
+/** Plano define duração e, opcionalmente, a mensalidade usada no checkout do lojista. */
 export async function POST(req: Request) {
   return adminRoute(req, async (admin) => {
     const entrada = novoPlanoSchema.parse(await req.json());

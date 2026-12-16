@@ -35,7 +35,7 @@ if (!status) {
   try {
     status =
       gerar("postgresql") ||
-      run([tsx, "--test", "--test-concurrency=1", "tests/postgres/transferencia.test.ts"]);
+      run([tsx, "--test", "--test-concurrency=1", "tests/plataforma/plataforma.test.ts", "tests/postgres/transferencia.test.ts"]);
   } finally {
     if (gerar("sqlite")) status ||= 1;
     rmSync(resolve("work/postgres-tests"), { recursive: true, force: true });

@@ -38,6 +38,7 @@ export type Plano = {
   nome: string;
   descricao: string | null;
   duracaoDias: number;
+  valorCentavos: number | null;
   ativo: boolean;
   _count?: { licencas: number };
 };

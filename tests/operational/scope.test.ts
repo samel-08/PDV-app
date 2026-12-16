@@ -44,6 +44,21 @@ test("todas as APIs operacionais exigem o wrapper; acesso global é reservado", 
       continue;
     }
     if (file.includes("/auth/")) continue;
+    if (file.includes("/api/health/")) {
+      // Health checks públicos: sem sessão, sem dados de empresa.
+      assert.doesNotMatch(text, /tenantRoute|db-core|PrismaClient|@\/lib\/db"/, file);
+      for (const [, modulo] of text.matchAll(/from "(@\/lib\/plataforma[^"]*)"/g))
+        assert.equal(modulo, "@/lib/plataforma/saude", file);
+      continue;
+    }
+    if (file.includes("/api/assinatura/")) {
+      // Assinatura do lojista: só ADMINISTRADOR, só pela fachada estreita.
+      assert.match(text, /return tenantRoute\(req, ADMINS,/, file);
+      assert.doesNotMatch(text, /db-core|PrismaClient|\$queryRaw|\$executeRaw|@\/lib\/db"/, file);
+      for (const [, modulo] of text.matchAll(/from "(@\/lib\/plataforma[^"]*)"/g))
+        assert.equal(modulo, "@/lib/plataforma/assinatura-lojista", file);
+      continue;
+    }
     assert.match(text, /return tenantRoute\(/, file);
     assert.doesNotMatch(
       text,

@@ -39,7 +39,18 @@ export const novoPlanoSchema = z.object({
   nome: z.string().trim().min(2).max(80),
   descricao: textoOpcional(300),
   duracaoDias: z.number().int().min(1).max(366),
+  /** Mensalidade de referência em centavos; nula = checkout do lojista indisponível. */
+  valorCentavos: z.number().int().min(100).max(1_000_000).nullable().optional(),
 });
+
+export const editarPlanoSchema = z
+  .object({
+    valorCentavos: z.number().int().min(100).max(1_000_000).nullable().optional(),
+    ativo: z.boolean().optional(),
+  })
+  .refine((v) => v.valorCentavos !== undefined || v.ativo !== undefined, {
+    message: "Nada para alterar.",
+  });
 
 function ultimaLicenca() {
   return {
@@ -223,7 +234,34 @@ export async function criarPlano(ator: Ator, entrada: z.infer<typeof novoPlanoSc
       acao: "PLANO_CRIADO",
       entidade: "Plano",
       entidadeId: plano.id,
-      detalhes: { nome: plano.nome, duracaoDias: plano.duracaoDias },
+      detalhes: {
+        nome: plano.nome,
+        duracaoDias: plano.duracaoDias,
+        valorCentavos: plano.valorCentavos,
+      },
+    });
+    return plano;
+  });
+}
+
+/** Preço e disponibilidade do plano. Cobranças já emitidas mantêm o próprio valor. */
+export async function editarPlano(
+  ator: Ator,
+  planoId: string,
+  entrada: z.infer<typeof editarPlanoSchema>,
+) {
+  return coreDb.$transaction(async (tx) => {
+    const antes = await tx.plano.findUnique({ where: { id: planoId } });
+    if (!antes) throw new AccessError("Plano não encontrado.", 404);
+    const plano = await tx.plano.update({ where: { id: planoId }, data: entrada });
+    await registrarAuditoria(tx, ator, {
+      acao: "PLANO_ALTERADO",
+      entidade: "Plano",
+      entidadeId: plano.id,
+      detalhes: {
+        antes: { valorCentavos: antes.valorCentavos, ativo: antes.ativo },
+        depois: { valorCentavos: plano.valorCentavos, ativo: plano.ativo },
+      },
     });
     return plano;
   });

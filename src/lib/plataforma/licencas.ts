@@ -46,6 +46,48 @@ export type AcaoLicenca =
   | { acao: "reativar"; motivo?: string }
   | { acao: "cancelar"; motivo: string };
 
+function conflitoLicenca() {
+  return new AccessError(
+    "A licença foi alterada por outra operação ao mesmo tempo. Tente novamente.",
+    409,
+    "CONFLITO_CONCORRENTE",
+  );
+}
+
+/**
+ * Estorno de pagamento: devolve os dias concedidos por aquela cobrança. Usa o
+ * mesmo compare-and-swap da renovação. Retorna o novo vencimento (ou null).
+ */
+export async function reverterDiasNaTransacao(
+  tx: Prisma.TransactionClient,
+  ator: Ator,
+  empresaId: string,
+  entrada: { dias: number; cobrancaId: string; origem: string },
+) {
+  const atual = await licencaAtual(tx, empresaId);
+  if (!atual || entrada.dias < 1) return null;
+  const expiraNova = new Date(atual.expiraEm.getTime() - entrada.dias * DIA_MS);
+  const { count } = await tx.licencaEmpresa.updateMany({
+    where: { id: atual.id, expiraEm: atual.expiraEm },
+    data: { expiraEm: expiraNova },
+  });
+  if (count !== 1) throw conflitoLicenca();
+  await registrarAuditoria(tx, ator, {
+    acao: "LICENCA_DIAS_ESTORNADOS",
+    empresaId,
+    entidade: "LicencaEmpresa",
+    entidadeId: atual.id,
+    detalhes: {
+      origem: entrada.origem,
+      cobrancaId: entrada.cobrancaId,
+      dias: entrada.dias,
+      expiraAnterior: atual.expiraEm,
+      expiraNova,
+    },
+  });
+  return expiraNova;
+}
+
 /** Renovação dentro de uma transação já aberta (painel ou pagamento confirmado). */
 export async function renovarNaTransacao(
   tx: Prisma.TransactionClient,
@@ -69,9 +111,15 @@ export async function renovarNaTransacao(
   if (!plano) throw new AccessError("Plano não encontrado.", 404);
   const dias = entrada.dias ?? plano.duracaoDias;
   const renovacao = calcularRenovacao(atual.expiraEm, dias, agora, configLicenca());
-  const licenca = await tx.licencaEmpresa.update({
-    where: { id: atual.id },
+  // Compare-and-swap: duas renovações concorrentes (PostgreSQL READ COMMITTED)
+  // não podem partir do mesmo vencimento; a perdedora é desfeita e repetida.
+  const { count } = await tx.licencaEmpresa.updateMany({
+    where: { id: atual.id, expiraEm: atual.expiraEm },
     data: { expiraEm: renovacao.expiraEm, planoId: plano.id },
+  });
+  if (count !== 1) throw conflitoLicenca();
+  const licenca = await tx.licencaEmpresa.findUniqueOrThrow({
+    where: { id: atual.id },
   });
   await registrarAuditoria(tx, ator, {
     acao: "LICENCA_RENOVADA",

@@ -9,13 +9,32 @@ const LIMITE_BYTES = 64 * 1024;
 const json = (body: unknown, status: number) =>
   NextResponse.json(body, { status, headers: { "Cache-Control": "no-store" } });
 
+/** Lê o corpo em fluxo e para no limite, mesmo sem Content-Length. */
+async function lerCorpoLimitado(req: Request, limite: number): Promise<string | null> {
+  if (!req.body) return "";
+  const leitor = req.body.getReader();
+  const partes: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await leitor.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > limite) {
+      await leitor.cancel().catch(() => undefined);
+      return null;
+    }
+    partes.push(value);
+  }
+  return Buffer.concat(partes).toString("utf8");
+}
+
 export async function webhookRoute(req: Request, codigoProvedor: string): Promise<Response> {
   const provedor = obterProvedor(codigoProvedor);
   if (!provedor) return json({ error: "Provedor não disponível." }, 404);
   const tamanho = Number(req.headers.get("content-length") ?? 0);
   if (tamanho > LIMITE_BYTES) return json({ error: "Corpo muito grande." }, 413);
-  const corpo = await req.text();
-  if (corpo.length > LIMITE_BYTES) return json({ error: "Corpo muito grande." }, 413);
+  const corpo = await lerCorpoLimitado(req, LIMITE_BYTES);
+  if (corpo === null) return json({ error: "Corpo muito grande." }, 413);
   let evento;
   try {
     evento = provedor.interpretarWebhook(corpo, req.headers);

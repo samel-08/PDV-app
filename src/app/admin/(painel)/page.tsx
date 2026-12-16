@@ -17,6 +17,7 @@ import {
   type Situacao,
 } from "@/components/admin/admin-api";
 import { SituacaoBadge } from "@/components/admin/situacao-badge";
+import { formatarCentavos, reaisParaCentavos } from "@/lib/format";
 
 type EmpresaLinha = {
   id: string;
@@ -45,7 +46,7 @@ export default function AdminEmpresasPage() {
   const toast = useToast();
   const [novaAberta, setNovaAberta] = useState(false);
   const [form, setForm] = useState(vazio);
-  const [plano, setPlano] = useState({ nome: "", duracaoDias: "30", descricao: "" });
+  const [plano, setPlano] = useState({ nome: "", duracaoDias: "30", descricao: "", valor: "" });
   const empresas = useQuery({
     queryKey: ["admin", "empresas"],
     queryFn: () => adminApi<EmpresaLinha[]>("/api/admin/empresas"),
@@ -71,15 +72,32 @@ export default function AdminEmpresasPage() {
     },
     onError: (e: Error) => toast.push("error", e.message),
   });
+  const alterarPlano = useMutation({
+    mutationFn: (entrada: { id: string; valorCentavos: number | null }) =>
+      adminApi<Plano>(`/api/admin/planos/${entrada.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ valorCentavos: entrada.valorCentavos }),
+      }),
+    onSuccess: () => {
+      toast.push("success", "Valor do plano atualizado.");
+      void client.invalidateQueries({ queryKey: ["admin", "planos"] });
+    },
+    onError: (e: Error) => toast.push("error", e.message),
+  });
   const criarPlano = useMutation({
     mutationFn: () =>
       adminApi<Plano>("/api/admin/planos", {
         method: "POST",
-        body: JSON.stringify({ ...plano, duracaoDias: Number(plano.duracaoDias) }),
+        body: JSON.stringify({
+          nome: plano.nome,
+          descricao: plano.descricao,
+          duracaoDias: Number(plano.duracaoDias),
+          valorCentavos: plano.valor ? reaisParaCentavos(plano.valor) : null,
+        }),
       }),
     onSuccess: () => {
       toast.push("success", "Plano criado.");
-      setPlano({ nome: "", duracaoDias: "30", descricao: "" });
+      setPlano({ nome: "", duracaoDias: "30", descricao: "", valor: "" });
       void client.invalidateQueries({ queryKey: ["admin", "planos"] });
     },
     onError: (e: Error) => toast.push("error", e.message),
@@ -200,14 +218,33 @@ export default function AdminEmpresasPage() {
         <div>
           <h2 className="text-sm font-semibold">Planos</h2>
           <p className="text-xs text-zinc-500">
-            O plano define a duração da licença. O valor é informado em cada cobrança e não é fixado aqui.
+            O plano define a duração da licença e a mensalidade cobrada no checkout do lojista. Sem valor, o lojista não consegue pagar online.
           </p>
         </div>
         <ul className="divide-y divide-zinc-100 text-sm dark:divide-zinc-900">
           {(planos.data ?? []).map((p) => (
             <li key={p.id} className="flex flex-wrap justify-between gap-2 py-2">
               <span className="font-medium">{p.nome}{p.ativo ? "" : " (inativo)"}</span>
-              <span className="text-zinc-500">{p.duracaoDias} dias · {p._count?.licencas ?? 0} licença(s)</span>
+              <span className="text-zinc-500">
+                {p.duracaoDias} dias · {p.valorCentavos ? formatarCentavos(p.valorCentavos) : "sem valor"} · {p._count?.licencas ?? 0} licença(s)
+                <button
+                  type="button"
+                  className="ml-3 text-emerald-700 underline-offset-2 hover:underline dark:text-emerald-400"
+                  onClick={() => {
+                    const atual = p.valorCentavos ? (p.valorCentavos / 100).toFixed(2).replace(".", ",") : "";
+                    const novo = window.prompt(`Mensalidade do plano ${p.nome} (R$). Deixe vazio para retirar o valor.`, atual);
+                    if (novo === null) return;
+                    const centavos = novo.trim() ? reaisParaCentavos(novo) : null;
+                    if (centavos !== null && (!Number.isInteger(centavos) || centavos < 100)) {
+                      toast.push("error", "Informe um valor a partir de R$ 1,00.");
+                      return;
+                    }
+                    alterarPlano.mutate({ id: p.id, valorCentavos: centavos });
+                  }}
+                >
+                  Alterar valor
+                </button>
+              </span>
             </li>
           ))}
         </ul>
@@ -221,6 +258,7 @@ export default function AdminEmpresasPage() {
           <label className="block"><span className={rotulo}>Nome</span><input required minLength={2} className={campo} value={plano.nome} onChange={(e) => setPlano({ ...plano, nome: e.target.value })} /></label>
           <label className="block"><span className={rotulo}>Duração (dias)</span><input required type="number" min={1} max={366} className={campo} value={plano.duracaoDias} onChange={(e) => setPlano({ ...plano, duracaoDias: e.target.value })} /></label>
           <label className="block"><span className={rotulo}>Descrição (opcional)</span><input className={campo} value={plano.descricao} onChange={(e) => setPlano({ ...plano, descricao: e.target.value })} /></label>
+          <label className="block"><span className={rotulo}>Mensalidade em R$ (opcional)</span><input inputMode="decimal" placeholder="Ex.: 89,90" pattern="^\d{1,5}([.,]\d{1,2})?$" className={campo} value={plano.valor} onChange={(e) => setPlano({ ...plano, valor: e.target.value })} /></label>
           <div className="self-end"><button type="submit" disabled={criarPlano.isPending} className={botaoSecundario}>Criar plano</button></div>
         </form>
       </section>
