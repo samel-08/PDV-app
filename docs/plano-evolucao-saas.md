@@ -2,7 +2,9 @@
 
 ## Estado da implementação
 
-**Assinaturas (etapa 3), dezembro de 2026:** licenças por empresa com aviso, tolerância e restrição aplicadas no servidor; exportação CSV de vendas; painel Super Admin separado com auditoria; interface de cobrança independente do provedor com webhook idempotente e provedor **simulado**. Banco na versão 3. Detalhes, segurança e pendências em [assinaturas e plataforma](assinaturas-e-plataforma.md). Falta integrar um provedor real, definir preços e notificações fora do sistema.
+**Assinaturas (etapa 3), dezembro de 2026:** licenças por empresa com aviso, tolerância e restrição aplicadas no servidor; exportação CSV de vendas; painel Super Admin separado com auditoria; interface de cobrança independente do provedor com webhook idempotente e provedor **simulado**. Detalhes, segurança e pendências em [assinaturas e plataforma](assinaturas-e-plataforma.md).
+
+**Produção (etapa 4), dezembro de 2026:** banco na versão 4, com PostgreSQL preparado (migração versionada, instalador, transferência do SQLite reconciliada e testes da plataforma no PostgreSQL), checkout da mensalidade pelo lojista (Pix/cartão via provedor simulado, estados pendente/pago/cancelado/expirado/estornado), preço do plano no painel, health checks e guia do primeiro deploy ([postgresql-producao.md](postgresql-producao.md), [deploy-producao.md](deploy-producao.md)). Falta contratar hospedagem e um provedor de pagamento real, gestão de funcionários pela interface, recuperação de senha e notificações de vencimento.
 
 A primeira implementação operacional em SQLite está descrita em [multiempresa operacional](multiempresa-operacional.md): banco por empresa, login individual, escopo nas operações e testes A/B no navegador. A demonstração também usa empresa e usuário próprios, preservando seu banco fictício separado.
 

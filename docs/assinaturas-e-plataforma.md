@@ -56,7 +56,7 @@ Continuam liberados: login, consultas, relatórios, histórico, impressão de co
 ### Primeiro acesso
 
 ```bash
-npm run db:init        # atualiza o banco para a versão 3 (backup automático antes)
+npm run db:init        # atualiza o banco para a versão 4 (backup automático antes)
 # preencha ADMIN_NAME, ADMIN_LOGIN e ADMIN_PASSWORD (12–256) no .env
 npm run admin:create
 ```
@@ -101,6 +101,38 @@ O IP vem de `x-forwarded-for` e só é confiável atrás de um proxy que sobresc
 
 O cliente das lojas (`src/lib/db.ts`) não enxerga `CobrancaLicenca`. Um teste estático impede importações cruzadas, e o teste de integração confere que confirmar uma mensalidade não cria `PagamentoVenda`.
 
+### Checkout do lojista (v4)
+
+Tela **Assinatura** (`/assinatura`, só ADMINISTRADOR): plano, situação, validade, botões
+“Pagar com Pix” e “Pagar com cartão” conforme `provedor.metodos`, cobranças pendentes com o código
+Pix (ou o link da página do provedor para cartão) e histórico. Enquanto houver cobrança pendente a
+tela consulta `GET /api/assinatura` a cada 5 s; a consulta **nunca** altera status ou licença.
+
+- `POST /api/assinatura/checkout` `{ metodo, chaveIdempotencia }`: o preço vem de
+  `Plano.valorCentavos` (definido no painel; sem valor = checkout indisponível), nunca do navegador.
+  A mesma chave devolve a mesma cobrança; uma cobrança pendente válida do mesmo método é reaproveitada.
+  Liberado mesmo com licença restrita (é o caminho para regularizar).
+- Cartão: o PDV nunca recebe dados de cartão; o provedor real devolve `checkoutUrl` (página hospedada).
+- A licença só muda quando o **provedor** confirma pelo webhook. O simulador do lojista
+  (`POST /api/assinatura/simulador`, ações aprovar/recusar/expirar/estornar) existe apenas com
+  `PDV_PAGAMENTO_SIMULADO=true`, faz o papel do provedor e usa o mesmo `processarEventoPagamento`;
+  com a simulação desligada responde 503.
+- Rotas do lojista só importam a fachada `src/lib/plataforma/assinatura-lojista.ts`, que recebe o
+  `empresaId` da sessão (contrato estático em `tests/operational/scope.test.ts`).
+
+### Estados da cobrança
+
+| Status | Como chega | Efeito na licença |
+| --- | --- | --- |
+| `PENDENTE` | checkout/painel | nenhum |
+| `PAGO` | `PAGAMENTO_CONFIRMADO` (de PENDENTE ou EXPIRADO) | renova `duracaoDias` do plano; guarda `diasConcedidos` |
+| `CANCELADO` | `PAGAMENTO_CANCELADO` (recusa) ou falha ao criar no provedor | nenhum; pagamento posterior vai para conferência manual |
+| `EXPIRADO` | `PAGAMENTO_EXPIRADO` | nenhum; confirmação tardia ainda é aceita |
+| `ESTORNADO` | `PAGAMENTO_ESTORNADO` (de PAGO) | devolve exatamente `diasConcedidos` (auditado como `LICENCA_DIAS_ESTORNADOS`) |
+
+Transições são atômicas (`updateMany` condicionado ao status atual): confirmações simultâneas
+renovam uma vez só. Renovação e estorno usam compare-and-swap no vencimento da licença.
+
 ### Fluxo
 
 1. `criarCobranca` grava `CobrancaLicenca` como `PENDENTE`, com auditoria, e só depois chama o provedor, **fora da transação**. Se o provedor falhar, a cobrança fica `CANCELADO`.
@@ -135,11 +167,17 @@ Para um provedor real, implemente `ProvedorCobranca` (`src/lib/plataforma/cobran
 | Evento → `EventoPagamento` | Mapear pagamento confirmado/recebido e cancelado/estornado | Mapear `payment` aprovado/cancelado, buscando o pagamento pela API |
 | Credenciais | Variáveis de ambiente no servidor; nunca no repositório | Idem |
 
-Antes de integrar: confirmar tarifas, Pix recorrente, boleto, prazos de compensação (que definem a tolerância), estorno/chargeback e ambiente de homologação. Decidir como estorno afeta a licença (hoje `PAGAMENTO_CANCELADO` só cancela cobrança pendente). Criar tarefa de reprocessamento dos `WebhookEvent` com erro e, com cobrança recorrente, uma rotina para gerar a próxima cobrança antes do vencimento.
+Antes de integrar: confirmar tarifas, Pix recorrente, boleto, prazos de compensação (que definem a tolerância), chargeback e ambiente de homologação (sandbox). O adaptador deve mapear os eventos do provedor para os cinco tipos normalizados (`PAGAMENTO_CONFIRMADO`, `_CANCELADO`, `_EXPIRADO`, `_ESTORNADO`, `OUTRO`) e declarar `metodos` conforme o contrato (ex.: só Pix no início). Criar tarefa de reprocessamento dos `WebhookEvent` com erro e, com cobrança recorrente, uma rotina para gerar a próxima cobrança antes do vencimento.
 
 ## Banco de dados
 
-A versão do schema passou de **2** para **3** (`prisma/operational-migrations/004_admin.sql`, tabela `SessaoAdmin`). Nenhuma tabela operacional mudou.
+**Versão 4 (esta entrega):** `005_pagamentos_usuarios.sql` adiciona à `CobrancaLicenca` método, link
+de checkout, Pix copia e cola, dias concedidos, chave de idempotência e datas de cancelamento/estorno;
+`Plano.valorCentavos`; e a tabela `TokenRedefinicaoSenha` (preparada para a recuperação de senha).
+`npm run db:init` atualiza bancos v2 ou v3 publicados com backup `antes-v4-*`. PostgreSQL:
+[postgresql-producao.md](postgresql-producao.md).
+
+Histórico: a versão do schema passou de **2** para **3** (`prisma/operational-migrations/004_admin.sql`, tabela `SessaoAdmin`). Nenhuma tabela operacional mudou.
 
 - `npm run db:init` em banco v2 publicado: backup `VACUUM INTO` em `backups/antes-v3-*.db`, depois a atualização numa transação.
 - Banco v2 com checksum diferente: recusado sem alteração.
@@ -148,19 +186,17 @@ A versão do schema passou de **2** para **3** (`prisma/operational-migrations/0
 
 O checksum das migrações agora normaliza CRLF. Antes, `db:init`, `test:operational` e `test:tenancy` falhavam em qualquer checkout Windows com `core.autocrlf=true`.
 
-### Requisitos para PostgreSQL (não iniciado)
+### PostgreSQL
 
-- Converter as migrações SQLite (sem copiar o SQL) e o índice parcial de caixa aberto.
-- `processarEventoPagamento` já consulta o evento antes de inserir, sem depender de continuar a transação após erro de unicidade (comportamento do PostgreSQL).
-- Renovações concorrentes da mesma licença dependem hoje da serialização de escritas do SQLite. Em PostgreSQL, usar bloqueio de linha (`SELECT ... FOR UPDATE`) ou isolamento serializável com nova tentativa.
-- Migrar `Float` monetário para centavos inteiros ou `Decimal` (`CobrancaLicenca.valor` já é `Decimal`).
-- Repetir os testes de integração e de navegador contra PostgreSQL.
+Implementado nesta versão: migração versionada, instalador, transferência e testes. Ver
+[postgresql-producao.md](postgresql-producao.md).
 
 ## Verificação
 
 ```bash
 npm run test:plataforma    # regras, exportação e integração com as rotas reais
-npm run test:operational   # inclui atualização v2 → v3 e contrato estático das rotas
+npm run test:operational   # inclui atualização v2/v3 → v4 e contrato estático das rotas
+PDV_TEST_POSTGRES_URL=... npm run test:postgres   # mesma integração no PostgreSQL local + transferência
 npm run test:tenancy
 npm run test:pagamentos
 npm run test:indicadores
@@ -172,7 +208,7 @@ npm run test:e2e           # inclui tests/browser/plataforma.spec.ts
 
 ## Limitações e pendências
 
-- **Cobrança real:** nenhum provedor integrado; nenhum valor comercial definido.
+- **Cobrança real:** nenhum provedor integrado; os valores dos planos são definidos no painel.
 - **Configuração global:** aviso e tolerância valem para todas as empresas; não há ajuste por cliente.
 - **Sem notificações:** o aviso aparece só dentro do PDV; e-mail/WhatsApp de vencimento não existem.
 - **Sem rotina agendada:** a situação é calculada a cada requisição; nada gera cobranças automaticamente.

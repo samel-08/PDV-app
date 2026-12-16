@@ -15,11 +15,11 @@ Cada empresa pode ter uma **licença** (plano, início e vencimento) administrad
 - **Aviso:** a loja vê uma faixa amarela 3 dias antes do vencimento (`PDV_LICENCA_AVISO_DIAS`) e durante a tolerância (`PDV_LICENCA_TOLERANCIA_DIAS`, padrão 0).
 - **Restrição:** com licença vencida, suspensa ou cancelada, o servidor recusa vendas, cadastros, abertura de caixa e demais alterações. Consulta ao histórico, relatórios, **exportação CSV de vendas** e **fechamento do caixa** continuam disponíveis. Nenhum dado é apagado.
 - **Empresas sem licença** continuam operando, para preservar instalações e a demonstração. Em operação SaaS, use `PDV_LICENCA_OBRIGATORIA=true`.
-- **Cobrança:** somente simulada nesta versão (`PDV_PAGAMENTO_SIMULADO=true`). Nenhum provedor real foi integrado e nenhum valor comercial foi fixado.
+- **Cobrança:** o administrador da loja paga a mensalidade em **Assinatura** (`/assinatura`) por Pix ou cartão; o preço vem do plano definido no painel. Nesta versão o provedor é **simulado** (`PDV_PAGAMENTO_SIMULADO=true`): nenhum valor real é cobrado e a licença só muda pelo evento do provedor (webhook), nunca pela confirmação do navegador.
 
 Para criar a conta do painel, atualize o banco (`npm run db:init`), preencha `ADMIN_NAME`, `ADMIN_LOGIN` e `ADMIN_PASSWORD` no `.env` e execute `npm run admin:create`. Detalhes, segurança e pendências: [assinaturas e plataforma](docs/assinaturas-e-plataforma.md).
 
-A implementação atual usa SQLite. Migração e testes de PostgreSQL, hospedagem, cobrança, emissão fiscal e operação sem internet com sincronização continuam etapas futuras. O comprovante é **não fiscal**. Pix e cartão são registrados manualmente como formas de pagamento, sem cobrança pelo provedor.
+A demonstração e o desenvolvimento usam SQLite; a produção comercial está preparada para **PostgreSQL** (migração versionada, instalador, transferência de dados e testes): veja [PostgreSQL em produção](docs/postgresql-producao.md) e o [guia do primeiro deploy](docs/deploy-producao.md). Hospedagem, provedor de pagamento real, emissão fiscal e operação sem internet com sincronização continuam etapas futuras. O comprovante é **não fiscal**. Pix e cartão são registrados manualmente como formas de pagamento, sem cobrança pelo provedor.
 
 ## Indicadores de gestão
 
@@ -167,9 +167,19 @@ npm run test:pagamentos
 npm run test:tenancy
 npm run test:operational
 npm run test:plataforma
+npm run test:indicadores
+npx tsc --noEmit
 npm run lint
 npm run build
 ```
+
+PostgreSQL (somente servidor local e descartável; o script recusa outros hosts):
+
+```bash
+PDV_TEST_POSTGRES_URL="postgres://usuario:senha@localhost:5432/postgres?sslmode=disable" npm run test:postgres
+```
+
+Health checks: `GET /api/health` (processo) e `GET /api/health/ready` (banco, versão do schema e configuração de produção).
 
 Para testar APIs e navegador com duas empresas fictícias:
 
@@ -184,8 +194,9 @@ O ensaio histórico também continua disponível com `npm run lab:tenancy`; ele 
 
 ## Próximas etapas comerciais
 
-- Escolher e ensaiar PostgreSQL, hospedagem, backups externos e monitoramento.
-- Integrar um provedor real de cobrança (Asaas ou Mercado Pago) à interface já preparada; definir preços, tolerância e notificações de vencimento.
+- Contratar hospedagem e PostgreSQL gerenciado; repetir `npm run test:postgres` num PostgreSQL real (concorrência) e ativar backups e monitoramento.
+- Integrar um provedor real de cobrança (Asaas, Mercado Pago ou outro) à interface já preparada, no sandbox dele; definir tolerância e notificações de vencimento.
+- Gestão de funcionários pela interface e recuperação de senha (tabela de tokens já criada).
 - Integrar emissão fiscal do Paraná com os requisitos do lojista e do contador.
 - Validar impressão, leitores e desempenho no notebook de apresentação.
 
