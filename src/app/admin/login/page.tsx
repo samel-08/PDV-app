@@ -10,28 +10,50 @@ export default function AdminLoginPage() {
   const [senha, setSenha] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  // Segunda etapa: código do aplicativo autenticador ou de recuperação.
+  const [etapa, setEtapa] = useState<"senha" | "codigo">("senha");
+  const [usarRecuperacao, setUsarRecuperacao] = useState(false);
+  const [codigo, setCodigo] = useState("");
 
-  async function onSubmit(e: React.FormEvent) {
-    e.preventDefault();
+  async function enviar(url: string, corpo: unknown) {
     setError("");
     setLoading(true);
     try {
-      const r = await fetch("/api/admin/auth/login", {
+      const r = await fetch(url, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email, senha }),
+        body: JSON.stringify(corpo),
       });
       const j = await r.json().catch(() => ({}));
       if (!r.ok) {
+        if (j.codigo === "SEGUNDA_ETAPA_EXPIRADA") {
+          setEtapa("senha");
+          setCodigo("");
+        }
         setError(j.error ?? "Não foi possível entrar.");
         return;
       }
-      window.location.replace("/admin");
+      if (j.segundoFator) {
+        setEtapa("codigo");
+        setSenha("");
+        return;
+      }
+      // Código de recuperação usado: a tela de segurança mostra quantos restam.
+      window.location.replace(j.metodo === "RECUPERACAO" ? "/admin/seguranca?recuperacao=1" : "/admin");
     } catch {
       setError("Não foi possível conectar. Tente novamente.");
     } finally {
       setLoading(false);
     }
+  }
+
+  function onSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    if (etapa === "senha") return void enviar("/api/admin/auth/login", { email, senha });
+    return void enviar(
+      "/api/admin/auth/segundo-fator",
+      usarRecuperacao ? { codigoRecuperacao: codigo } : { codigo: codigo.replace(/\s/g, "") },
+    );
   }
 
   return (
@@ -52,7 +74,40 @@ export default function AdminLoginPage() {
             </div>
           </div>
           <form className="mt-6 space-y-4" onSubmit={onSubmit}>
-            <div>
+            {etapa === "codigo" ? (
+              <>
+                <div>
+                  <label htmlFor="admin-codigo" className={rotulo}>
+                    {usarRecuperacao ? "Código de recuperação" : "Código do aplicativo autenticador"}
+                  </label>
+                  <input
+                    id="admin-codigo"
+                    required
+                    autoFocus
+                    value={codigo}
+                    onChange={(e) => setCodigo(e.target.value)}
+                    autoComplete="one-time-code"
+                    inputMode={usarRecuperacao ? "text" : "numeric"}
+                    maxLength={usarRecuperacao ? 20 : 6}
+                    pattern={usarRecuperacao ? undefined : "\\d{6}"}
+                    placeholder={usarRecuperacao ? "XXXXX-XXXXX" : "6 dígitos"}
+                    className={`${campo} font-mono tracking-widest`}
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setUsarRecuperacao((v) => !v);
+                    setCodigo("");
+                    setError("");
+                  }}
+                  className="text-xs font-medium text-zinc-600 underline dark:text-zinc-400"
+                >
+                  {usarRecuperacao ? "Usar o código do aplicativo" : "Perdi o aparelho: usar um código de recuperação"}
+                </button>
+              </>
+            ) : null}
+            <div hidden={etapa === "codigo"}>
               <label htmlFor="admin-email" className={rotulo}>Login</label>
               <input
                 id="admin-email"
@@ -63,11 +118,11 @@ export default function AdminLoginPage() {
                 className={campo}
               />
             </div>
-            <div>
+            <div hidden={etapa === "codigo"}>
               <label htmlFor="admin-senha" className={rotulo}>Senha</label>
               <input
                 id="admin-senha"
-                required
+                required={etapa === "senha"}
                 type="password"
                 value={senha}
                 onChange={(e) => setSenha(e.target.value)}
@@ -81,7 +136,7 @@ export default function AdminLoginPage() {
               </div>
             ) : null}
             <button type="submit" disabled={loading} className={`w-full ${botaoPrimario}`}>
-              {loading ? "Entrando..." : "Entrar no painel"}
+              {loading ? "Conferindo..." : etapa === "codigo" ? "Confirmar código" : "Entrar no painel"}
             </button>
             <p className="text-center text-xs text-zinc-500">
               Lojistas e funcionários entram em{" "}

@@ -9,6 +9,7 @@ import { AccessError } from "@/lib/tenant-context";
 import { ADMIN_COOKIE, readAdminJwt } from "@/lib/plataforma/admin-sessao";
 import type { Ator } from "@/lib/plataforma/auditoria";
 import { ipCliente } from "@/lib/ip-cliente";
+import { segundoFatorObrigatorio } from "@/lib/plataforma/segundo-fator";
 
 export type AdminContext = Ator & {
   usuarioId: string;
@@ -16,6 +17,7 @@ export type AdminContext = Ator & {
   sessaoId: string;
   nome: string;
   email: string;
+  segundoFatorAtivo: boolean;
 };
 
 export function origemCliente(req: Request) {
@@ -26,7 +28,7 @@ export function origemCliente(req: Request) {
   };
 }
 
-function lerCookie(req: Request, nome: string) {
+export function lerCookie(req: Request, nome: string) {
   return req.headers
     .get("cookie")
     ?.split(";")
@@ -40,7 +42,7 @@ export async function authenticateAdmin(req: Request): Promise<AdminContext> {
   if (!claims) throw new AccessError("Entre no painel da plataforma.", 401);
   const sessao = await coreDb.sessaoAdmin.findUnique({
     where: { id: claims.sessaoId },
-    include: { usuario: true },
+    include: { usuario: { include: { segundoFator: { select: { ativadoEm: true } } } } },
   });
   if (
     !sessao ||
@@ -61,8 +63,22 @@ export async function authenticateAdmin(req: Request): Promise<AdminContext> {
     sessaoId: sessao.id,
     nome: sessao.usuario.nome,
     email: sessao.usuario.email,
+    segundoFatorAtivo: Boolean(sessao.usuario.segundoFator?.ativadoEm),
     ...origemCliente(req),
   };
+}
+
+/** Rotas que funcionam antes de ativar a verificação em duas etapas obrigatória. */
+const LIVRES_SEM_SEGUNDO_FATOR = new Set(["/api/admin/auth/me", "/api/admin/auth/logout"]);
+function assertSegundoFator(req: Request, admin: AdminContext) {
+  if (admin.segundoFatorAtivo || !segundoFatorObrigatorio()) return;
+  const caminho = new URL(req.url).pathname;
+  if (LIVRES_SEM_SEGUNDO_FATOR.has(caminho) || caminho.startsWith("/api/admin/seguranca/")) return;
+  throw new AccessError(
+    "Ative a verificação em duas etapas para usar o painel da plataforma.",
+    403,
+    "SEGUNDO_FATOR_PENDENTE",
+  );
 }
 
 export function respostaErro(error: unknown) {
@@ -90,6 +106,7 @@ export function respostaErro(error: unknown) {
     );
   return NextResponse.json(
     {
+      ...(error instanceof AccessError && error.codigo ? { codigo: error.codigo } : {}),
       error:
         error instanceof AccessError || error instanceof RangeError
           ? error.message
@@ -114,6 +131,7 @@ export async function adminRoute(
   try {
     assertOrigin(req);
     const admin = await authenticateAdmin(req);
+    assertSegundoFator(req, admin);
     const response = await action(admin);
     response.headers.set("Cache-Control", "private, no-store");
     return response;

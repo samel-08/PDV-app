@@ -18,6 +18,13 @@ export function problemasDeConfiguracao(env = process.env): string[] {
       problemas.push("PDV_PAGAMENTO_SIMULADO");
     if (env.DATABASE_URL?.startsWith("file:") && env.PDV_PERMITIR_SQLITE_PRODUCAO !== "true")
       problemas.push("DATABASE_URL");
+    // Chave dos dados cifrados (segundo fator do painel), separada da chave das sessões.
+    const chaveDados = env.PDV_CHAVE_DADOS ?? "";
+    if (
+      env.PDV_ADMIN_2FA_OBRIGATORIO?.trim().toLowerCase() !== "false" &&
+      (chaveDados.length < 32 || chaveDados === env.PDV_SESSION_SECRET)
+    )
+      problemas.push("PDV_CHAVE_DADOS");
   }
   return problemas;
 }

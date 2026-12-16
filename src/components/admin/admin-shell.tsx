@@ -11,24 +11,74 @@ import { adminApi } from "@/components/admin/admin-api";
 const LINKS = [
   { href: "/admin", rotulo: "Empresas" },
   { href: "/admin/configuracoes", rotulo: "Regras de cobrança" },
+  { href: "/admin/seguranca", rotulo: "Segurança" },
 ];
+type AdminLogado = {
+  nome: string;
+  email: string;
+  segundoFator: { ativo: boolean; obrigatorio: boolean };
+};
 
 /** Casca do painel da plataforma: separada do AppShell e da sessão das lojas. */
 export function AdminShell({ children }: { children: React.ReactNode }) {
   const client = useQueryClient();
   const pathname = usePathname();
-  const [admin, setAdmin] = useState<{ nome: string; email: string } | null>(null);
+  const [admin, setAdmin] = useState<AdminLogado | null>(null);
+  const [falha, setFalha] = useState("");
+  const [tentativa, setTentativa] = useState(0);
   useEffect(() => {
-    adminApi<{ nome: string; email: string }>("/api/admin/auth/me")
-      .then(setAdmin)
-      .catch(() => undefined);
-  }, []);
+    let cancelado = false;
+    setFalha("");
+    adminApi<AdminLogado>("/api/admin/auth/me")
+      .then((dados) => {
+        if (cancelado) return;
+        setAdmin(dados);
+        // Obrigatória e ainda não ativada: o painel só abre a tela de cadastro.
+        if (dados.segundoFator.obrigatorio && !dados.segundoFator.ativo && pathname !== "/admin/seguranca")
+          window.location.replace("/admin/seguranca");
+      })
+      .catch((error: Error) => {
+        // 401 já redireciona ao login; 403, rede ou servidor mostram o motivo (sem carregar para sempre).
+        if (!cancelado) setFalha(error.message || "Não foi possível abrir o painel.");
+      });
+    return () => {
+      cancelado = true;
+    };
+  }, [tentativa, pathname]);
   async function sair() {
     await fetch("/api/admin/auth/logout", { method: "POST" }).catch(() => undefined);
     client.clear();
     window.location.replace("/admin/login");
   }
-  if (!admin) return <p className="p-8 text-sm">Carregando painel da plataforma...</p>;
+  if (falha && !admin)
+    return (
+      <div className="mx-auto max-w-lg space-y-4 p-8" role="alert">
+        <h1 className="text-xl font-semibold">Painel indisponível</h1>
+        <p className="text-sm text-zinc-600 dark:text-zinc-400">{falha}</p>
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            onClick={() => setTentativa((n) => n + 1)}
+            className="rounded-xl bg-zinc-900 px-4 py-2 text-sm font-semibold text-white dark:bg-zinc-100 dark:text-zinc-900"
+          >
+            Tentar novamente
+          </button>
+          <button
+            type="button"
+            onClick={() => void sair()}
+            className="rounded-xl border border-zinc-200 px-4 py-2 text-sm font-semibold dark:border-zinc-800"
+          >
+            Entrar com outra conta
+          </button>
+        </div>
+      </div>
+    );
+  if (!admin)
+    return (
+      <p className="p-8 text-sm" role="status" aria-live="polite">
+        Carregando painel da plataforma...
+      </p>
+    );
   return (
     <div className="flex min-h-dvh flex-col bg-zinc-50 dark:bg-zinc-950">
       <header className="sticky top-0 z-40 flex items-center gap-3 border-b border-zinc-200 bg-white/95 px-4 py-2.5 backdrop-blur dark:border-zinc-800 dark:bg-zinc-950/95">

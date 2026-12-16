@@ -174,11 +174,16 @@ export async function provisionSuperAdmin(
       : await tx.usuario.create({
           data: { nome: input.nome.trim(), email, senhaHash, roleGlobal: "SUPER_ADMIN" },
         });
-    if (existing)
+    if (existing) {
       await tx.sessaoAdmin.updateMany({
         where: { usuarioId: user.id, revogadaEm: null },
         data: { revogadaEm: new Date() },
       });
+      // Recuperação pelo servidor: aparelho e códigos perdidos. A conta volta a
+      // entrar só com a senha nova e cadastra a verificação em duas etapas de novo.
+      await tx.codigoRecuperacaoAdmin.deleteMany({ where: { usuarioId: user.id } });
+      await tx.segundoFatorAdmin.deleteMany({ where: { usuarioId: user.id } });
+    }
     return { usuarioId: user.id, email, created: !existing, reset: !!existing };
   });
 }

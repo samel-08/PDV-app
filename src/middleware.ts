@@ -47,7 +47,12 @@ export async function middleware(req: NextRequest) {
   // Painel da plataforma: cookie próprio. A sessão operacional nunca abre esta área.
   const adminApi = pathname.startsWith("/api/admin/");
   if (adminApi || pathname === "/admin" || pathname.startsWith("/admin/")) {
-    if (pathname === "/admin/login" || pathname === "/api/admin/auth/login")
+    // Login e segunda etapa (o cookie de 5 minutos é conferido na própria rota).
+    if (
+      pathname === "/admin/login" ||
+      pathname === "/api/admin/auth/login" ||
+      pathname === "/api/admin/auth/segundo-fator"
+    )
       return NextResponse.next();
     const admin = await readAdminJwt(req.cookies.get(ADMIN_COOKIE)?.value);
     if (admin) return NextResponse.next();

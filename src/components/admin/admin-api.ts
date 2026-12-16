@@ -12,6 +12,9 @@ export async function adminApi<T>(url: string, init?: RequestInit): Promise<T> {
     window.location.replace("/admin/login");
     throw new Error(body.error ?? "Sessão do painel encerrada.");
   }
+  // Verificação em duas etapas obrigatória e ainda não ativada: vai para o cadastro.
+  if (body.codigo === "SEGUNDO_FATOR_PENDENTE" && window.location.pathname !== "/admin/seguranca")
+    window.location.replace("/admin/seguranca");
   if (!response.ok) throw new Error(body.error ?? "Não foi possível concluir a operação.");
   return body as T;
 }

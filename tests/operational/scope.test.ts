@@ -40,9 +40,11 @@ test("todas as APIs operacionais exigem o wrapper; acesso global é reservado", 
   for (const file of routes) {
     const text = await readFile(file, "utf8");
     if (file.includes("/api/admin/")) {
-      // Plataforma: wrapper próprio, exceto o login que cria a sessão do painel.
-      if (!file.endsWith("/api/admin/auth/login/route.ts"))
-        assert.match(text, /return adminRoute\(/, file);
+      // Plataforma: wrapper próprio, exceto as duas etapas do login, que criam a
+      // sessão do painel (e mesmo assim conferem a origem da requisição).
+      const etapasDoLogin = ["/api/admin/auth/login/route.ts", "/api/admin/auth/segundo-fator/route.ts"];
+      if (etapasDoLogin.some((etapa) => file.endsWith(etapa))) assert.match(text, /assertOrigin\(req\)/, file);
+      else assert.match(text, /return adminRoute\(/, file);
       assert.doesNotMatch(text, /tenantRoute|@\/lib\/db"/, file);
       continue;
     }

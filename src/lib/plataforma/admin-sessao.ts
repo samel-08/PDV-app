@@ -58,3 +58,39 @@ export async function readAdminJwt(token: string | undefined) {
     return null;
   }
 }
+
+/**
+ * Etapa intermediária do login com verificação em duas etapas: senha correta,
+ * código ainda não informado. Vale 5 minutos, só para a rota do segundo fator,
+ * e não abre o painel (audiência própria).
+ */
+export const ADMIN_2FA_COOKIE = "pdv_admin_2fa";
+export const ADMIN_2FA_MAX_AGE_SEC = 5 * 60;
+const AUDIENCIA_2FA = "pdv-plataforma-2fa";
+
+export async function createAdmin2faJwt(usuarioId: string) {
+  return new SignJWT({ v: VERSAO })
+    .setSubject(usuarioId)
+    .setJti(crypto.randomUUID())
+    .setProtectedHeader({ alg: "HS256" })
+    .setIssuer("pdv-comercio")
+    .setAudience(AUDIENCIA_2FA)
+    .setIssuedAt()
+    .setExpirationTime(`${ADMIN_2FA_MAX_AGE_SEC}s`)
+    .sign(segredo());
+}
+
+export async function readAdmin2faJwt(token: string | undefined) {
+  if (!token) return null;
+  try {
+    const { payload } = await jwtVerify(token, segredo(), {
+      algorithms: ["HS256"],
+      issuer: "pdv-comercio",
+      audience: AUDIENCIA_2FA,
+    });
+    if (payload.v !== VERSAO || !payload.sub) return null;
+    return { usuarioId: payload.sub };
+  } catch {
+    return null;
+  }
+}

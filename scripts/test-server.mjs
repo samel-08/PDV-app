@@ -44,6 +44,9 @@ async function main() {
           DATABASE_URL: `file:${file.replaceAll("\\", "/")}`,
           APP_ORIGIN: "http://127.0.0.1:3137",
           PDV_SESSION_SECRET: randomBytes(32).toString("hex"),
+          // Chave de dados descartável: o painel exige verificação em duas etapas, como em produção.
+          PDV_CHAVE_DADOS: randomBytes(32).toString("hex"),
+          PDV_ADMIN_2FA_OBRIGATORIO: "true",
           PDV_COOKIE_SECURE: "false",
         },
       },

@@ -429,8 +429,16 @@ test("plataforma: licenças, painel Super Admin e cobrança simulada", async (t)
         PDV_COOKIE_SECURE: "true",
         DATABASE_URL: "postgresql://app@db.exemplo.invalid/pdv",
         PDV_PAGAMENTO_SIMULADO: "false",
+        PDV_CHAVE_DADOS: "y".repeat(48),
       } as NodeJS.ProcessEnv;
       assert.deepEqual(problemasDeConfiguracao(producao), []);
+      // Segundo fator do painel exige a chave de dados, diferente da chave das sessões.
+      assert.deepEqual(problemasDeConfiguracao({ ...producao, PDV_CHAVE_DADOS: "" }), ["PDV_CHAVE_DADOS"]);
+      assert.deepEqual(problemasDeConfiguracao({ ...producao, PDV_CHAVE_DADOS: "x".repeat(64) }), ["PDV_CHAVE_DADOS"]);
+      assert.deepEqual(
+        problemasDeConfiguracao({ ...producao, PDV_CHAVE_DADOS: "", PDV_ADMIN_2FA_OBRIGATORIO: "false" }),
+        [],
+      );
       assert.deepEqual(problemasDeConfiguracao({ ...producao, PDV_PAGAMENTO_SIMULADO: "true" }), ["PDV_PAGAMENTO_SIMULADO"]);
       assert.deepEqual(
         problemasDeConfiguracao({ ...producao, APP_ORIGIN: "http://x", PDV_COOKIE_SECURE: "false", DATABASE_URL: "file:./a.db" }).sort(),
