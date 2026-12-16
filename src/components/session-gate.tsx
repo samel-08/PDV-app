@@ -11,15 +11,20 @@ export function notifySessionChange() {
     /* Armazenamento pode estar indisponível. */
   }
 }
+/** Páginas do administrador da empresa (o backend também recusa os demais cargos). */
+const SOMENTE_ADMINISTRADOR = ["/configuracoes", "/funcionarios", "/assinatura"];
 const SessionContext = createContext<TenantContext | null>(null);
 export function useSession() {
   return useContext(SessionContext);
 }
 export function SessionGate({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
-  // O painel da plataforma tem sessão própria e não carrega a identidade da loja.
+  // Páginas públicas e o painel da plataforma (sessão própria) não carregam a
+  // identidade da loja.
   const login =
     pathname === "/login" ||
+    pathname === "/esqueci-senha" ||
+    pathname === "/redefinir-senha" ||
     pathname === "/admin" ||
     pathname.startsWith("/admin/");
   const client = useQueryClient();
@@ -133,7 +138,9 @@ export function SessionGate({ children }: { children: React.ReactNode }) {
   const configDenied =
     session &&
     session.cargo !== "ADMINISTRADOR" &&
-    pathname.startsWith("/configuracoes");
+    SOMENTE_ADMINISTRADOR.some(
+      (base) => pathname === base || pathname.startsWith(base + "/"),
+    );
   useEffect(() => {
     if (session?.cargo === "CAIXA" && pathname === "/")
       window.location.replace("/pdv");

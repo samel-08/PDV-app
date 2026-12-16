@@ -29,7 +29,7 @@
     "test:operational": "tsx --test tests/operational/migration.test.ts tests/operational/scope.test.ts tests/operational/auth.test.ts",
     "test:e2e": "node scripts/run-e2e.mjs",
     "test:indicadores": "tsx --test tests/indicadores.test.ts",
-    "test:plataforma": "tsx --test tests/plataforma/licenca-regras.test.ts tests/plataforma/exportacao.test.ts tests/plataforma/plataforma.test.ts",
+    "test:plataforma": "tsx --test tests/plataforma/licenca-regras.test.ts tests/plataforma/exportacao.test.ts tests/plataforma/plataforma.test.ts tests/plataforma/funcionarios.test.ts",
     "test:postgres": "node scripts/test-postgres.mjs"
   },
   "dependencies": {

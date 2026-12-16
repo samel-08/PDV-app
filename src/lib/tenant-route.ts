@@ -14,20 +14,25 @@ export const MANAGERS: readonly Cargo[] = ["ADMINISTRADOR", "GERENTE"];
 export const ADMINS: readonly Cargo[] = ["ADMINISTRADOR"];
 /**
  * Escritas liberadas com licença vencida, suspensa ou cancelada: encerrar o caixa
- * do dia, sair e pagar a mensalidade (checkout e simulador local, que não liberam
- * nada sozinhos). Leituras (histórico, relatórios, exportação) seguem liberadas.
- * Qualquer outra escrita, inclusive de rotas novas, é recusada (fail-closed).
+ * do dia, sair, pagar a mensalidade (checkout e simulador local, que não liberam
+ * nada sozinhos) e medidas de segurança (trocar a própria senha, bloquear um
+ * funcionário e encerrar sessões). Leituras (histórico, relatórios, exportação)
+ * seguem liberadas. Qualquer outra escrita, inclusive de rotas novas, é recusada
+ * (fail-closed).
  */
 export const ESCRITAS_SEM_LICENCA: ReadonlySet<string> = new Set([
   "/api/caixa/fechar",
   "/api/auth/logout",
   "/api/assinatura/checkout",
   "/api/assinatura/simulador",
+  "/api/conta/senha",
 ]);
+const SEGURANCA_SEM_LICENCA = /^\/api\/funcionarios\/[^/]+\/(bloquear|encerrar-sessoes)$/;
 export function assertLicenca(req: Request, context: TenantContext) {
   if (!context.licenca?.restrita) return;
   if (["GET", "HEAD", "OPTIONS"].includes(req.method)) return;
-  if (ESCRITAS_SEM_LICENCA.has(new URL(req.url).pathname)) return;
+  const caminho = new URL(req.url).pathname;
+  if (ESCRITAS_SEM_LICENCA.has(caminho) || SEGURANCA_SEM_LICENCA.test(caminho)) return;
   throw new AccessError(
     context.licenca.mensagem ||
       "Assinatura indisponível. Operação bloqueada para esta empresa.",

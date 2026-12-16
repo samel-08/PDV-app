@@ -3,6 +3,13 @@ import type { NextRequest } from "next/server";
 import { verifySessionJwt } from "@/lib/auth-session";
 import { ADMIN_COOKIE, readAdminJwt } from "@/lib/plataforma/admin-sessao";
 
+const ROTAS_PUBLICAS_SENHA = new Set([
+  "/api/auth/senha/solicitar",
+  "/api/auth/senha/validar",
+  "/api/auth/senha/redefinir",
+]);
+const PAGINAS_PUBLICAS = new Set(["/login", "/esqueci-senha", "/redefinir-senha"]);
+
 export async function middleware(req: NextRequest) {
   const { pathname } = req.nextUrl;
 
@@ -19,6 +26,11 @@ export async function middleware(req: NextRequest) {
   }
 
   if (pathname.startsWith("/api/auth/login")) {
+    return NextResponse.next();
+  }
+
+  // Recuperação de senha: pública; as rotas conferem origem, limites e o token.
+  if (ROTAS_PUBLICAS_SENHA.has(pathname)) {
     return NextResponse.next();
   }
 
@@ -57,7 +69,7 @@ export async function middleware(req: NextRequest) {
     return NextResponse.next();
   }
 
-  if (pathname === "/login") return NextResponse.next();
+  if (PAGINAS_PUBLICAS.has(pathname)) return NextResponse.next();
 
   if (!ok) {
     const url = req.nextUrl.clone();

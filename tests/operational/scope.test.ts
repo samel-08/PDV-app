@@ -26,9 +26,17 @@ async function files(directory: string): Promise<string[]> {
   ).flat();
 }
 test("todas as APIs operacionais exigem o wrapper; acesso global é reservado", async () => {
-  const routes = (await files("src/app/api")).filter((f) =>
-    f.endsWith("route.ts"),
-  );
+  const apiFiles = await files("src/app/api");
+  const routes = apiFiles.filter((f) => f.endsWith("route.ts"));
+  // Auxiliares ao lado das rotas seguem as mesmas proibições de acesso direto.
+  for (const file of apiFiles.filter((f) => f.endsWith(".ts") && !f.endsWith("route.ts"))) {
+    const text = await readFile(file, "utf8");
+    assert.doesNotMatch(text, /db-core|PrismaClient|\$queryRaw|\$executeRaw/, file);
+    if (file.includes("/api/funcionarios/"))
+      for (const [, modulo] of text.matchAll(/from "(@\/lib\/plataforma[^"]*)"/g))
+        assert.equal(modulo, "@/lib/plataforma/funcionarios", file);
+    else if (!file.includes("/auth/")) assert.doesNotMatch(text, /@\/lib\/plataforma/, file);
+  }
   for (const file of routes) {
     const text = await readFile(file, "utf8");
     if (file.includes("/api/admin/")) {
@@ -59,6 +67,19 @@ test("todas as APIs operacionais exigem o wrapper; acesso global é reservado", 
         assert.equal(modulo, "@/lib/plataforma/assinatura-lojista", file);
       continue;
     }
+    if (file.includes("/api/funcionarios/") || file.includes("/api/conta/")) {
+      // Gestão de acessos: funcionários só pelo ADMINISTRADOR; a própria conta por
+      // qualquer cargo. Sempre pela fachada estreita, com a empresa da sessão.
+      assert.match(
+        text,
+        file.includes("/api/conta/") ? /return tenantRoute\(req, CARGOS,/ : /return tenantRoute\(req, ADMINS,/,
+        file,
+      );
+      assert.doesNotMatch(text, /db-core|PrismaClient|\$queryRaw|\$executeRaw|@\/lib\/db"/, file);
+      for (const [, modulo] of text.matchAll(/from "(@\/lib\/plataforma[^"]*)"/g))
+        assert.equal(modulo, "@/lib/plataforma/funcionarios", file);
+      continue;
+    }
     assert.match(text, /return tenantRoute\(/, file);
     assert.doesNotMatch(
       text,
@@ -66,6 +87,7 @@ test("todas as APIs operacionais exigem o wrapper; acesso global é reservado", 
       file,
     );
   }
+  assert.ok(routes.some((f) => f.includes("/api/funcionarios/[id]/bloquear/")));
   assert.ok(routes.some((f) => f.includes("/api/admin/empresas/")));
   for (const file of (await files("src/lib")).filter(
     (f) =>

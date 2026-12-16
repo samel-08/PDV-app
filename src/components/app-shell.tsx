@@ -7,6 +7,7 @@ import {
   Banknote,
   CreditCard,
   FileSpreadsheet,
+  KeyRound,
   LayoutDashboard,
   LogOut,
   Menu,
@@ -14,11 +15,13 @@ import {
   ReceiptText,
   Settings,
   ShoppingCart,
+  Users,
   X,
 } from "lucide-react";
 import { useState } from "react";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { LicencaAviso } from "@/components/licenca-aviso";
+import { AlterarSenha } from "@/components/alterar-senha";
 
 const nav = [
   { href: "/", label: "Dashboard", icon: LayoutDashboard },
@@ -28,6 +31,7 @@ const nav = [
   { href: "/pdv", label: "PDV / Caixa", icon: ShoppingCart },
   { href: "/caixa", label: "Controle de caixa", icon: Banknote },
   { href: "/historico", label: "Histórico de vendas", icon: ReceiptText },
+  { href: "/funcionarios", label: "Funcionários", icon: Users },
   { href: "/configuracoes", label: "Configurações", icon: Settings },
   { href: "/assinatura", label: "Assinatura", icon: CreditCard },
 ];
@@ -36,6 +40,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const session = useSession();
   const [menuOpen, setMenuOpen] = useState(false);
+  const [trocandoSenha, setTrocandoSenha] = useState(false);
 
   async function handleLogout() {
     await fetch("/api/auth/logout", { method: "POST" });
@@ -51,7 +56,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           session?.cargo === "CAIXA"
             ? ["/pdv", "/historico"].includes(item.href)
             : session?.cargo === "GERENTE"
-              ? !["/configuracoes", "/assinatura"].includes(item.href)
+              ? !["/funcionarios", "/configuracoes", "/assinatura"].includes(item.href)
               : true,
         )
         .map((item) => {
@@ -99,6 +104,15 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           <ThemeToggle />
           <button
             type="button"
+            onClick={() => setTrocandoSenha(true)}
+            className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-zinc-200 text-zinc-800 hover:bg-zinc-50 dark:border-zinc-800 dark:text-zinc-100 dark:hover:bg-zinc-900"
+            aria-label="Alterar minha senha"
+            title="Alterar minha senha"
+          >
+            <KeyRound className="h-4 w-4" />
+          </button>
+          <button
+            type="button"
             onClick={() => void handleLogout()}
             className="inline-flex h-9 items-center gap-1 rounded-lg border border-zinc-200 px-2.5 text-xs font-semibold text-zinc-800 hover:bg-zinc-50 dark:border-zinc-800 dark:text-zinc-100 dark:hover:bg-zinc-900"
           >
@@ -108,6 +122,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         </div>
       </header>
       <LicencaAviso />
+      <AlterarSenha aberto={trocandoSenha} fechar={() => setTrocandoSenha(false)} />
 
       {menuOpen ? (
         <div className="fixed inset-0 z-50">

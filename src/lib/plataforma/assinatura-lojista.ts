@@ -49,7 +49,7 @@ export async function checkoutLojista(
   entrada: { metodo: MetodoPagamento; chaveIdempotencia: string },
 ) {
   const cobranca = await iniciarCheckout(
-    { usuarioId, papel: "LOJISTA" },
+    { usuarioId, papel: "ADMINISTRADOR" },
     empresaId,
     entrada,
   );
@@ -70,7 +70,7 @@ export async function simularLojista(
   entrada: { cobrancaId: string; acao: keyof typeof EVENTOS_SIMULAVEIS },
 ) {
   const resultado = await simularEvento(
-    { usuarioId, papel: "LOJISTA" },
+    { usuarioId, papel: "ADMINISTRADOR" },
     entrada.cobrancaId,
     EVENTOS_SIMULAVEIS[entrada.acao],
     { empresaId },

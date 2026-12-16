@@ -1,9 +1,13 @@
 import type { Prisma } from "@prisma/client";
+import type { Cargo } from "@/lib/tenant-context";
 
-/** Quem executou: administrador da plataforma ou processo automático (webhook). */
+/**
+ * Quem executou: administrador da plataforma, processo automático (webhook,
+ * rotinas) ou usuário da loja com o cargo que tinha no momento da ação.
+ */
 export type Ator = {
   usuarioId: string | null;
-  papel: "SUPER_ADMIN" | "SISTEMA" | "LOJISTA";
+  papel: "SUPER_ADMIN" | "SISTEMA" | Cargo;
   ip?: string | null;
   userAgent?: string | null;
 };

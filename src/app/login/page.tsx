@@ -113,6 +113,12 @@ function LoginForm() {
             <p className="text-center text-xs text-zinc-500">
               Entre com as credenciais fornecidas pelo responsável pelo sistema.
             </p>
+            <a
+              href="/esqueci-senha"
+              className="block text-center text-sm font-medium text-emerald-700 hover:underline dark:text-emerald-400"
+            >
+              Esqueci minha senha
+            </a>
           </form>
         </div>
       </div>
