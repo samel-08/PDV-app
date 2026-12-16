@@ -92,7 +92,7 @@ test("CSP: telas da loja, públicas e do painel funcionam sem nenhuma violação
       await page.goto(caminho);
       await page.waitForLoadState("networkidle");
       // O topo do AppShell só aparece depois da hidratação e da consulta da sessão.
-      await expect(page.getByRole("button", { name: "Sair" })).toBeVisible();
+      await expect(page.getByRole("button", { name: "Sair", exact: true })).toBeVisible();
     }
     // Troca de tema no cliente continua funcionando.
     const antes = await page.locator("html").getAttribute("class");
