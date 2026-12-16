@@ -1,11 +1,16 @@
 {
-  "versao": 4,
-  "schema": "db7638c27aac77250c63fab46b4a6fced9b2401ea9c6cd066d122593b6e77997",
+  "versao": 5,
+  "schema": "3c2f7144fc9110b196407465ca0b45625dd6330625330d62abae25ff5ef250f3",
   "migracoes": [
     {
       "versao": 4,
       "arquivo": "0001_v4.sql",
       "sha256": "606b1a490e097d495e09688cab9a8f5d6781e8db95e9c50289352461cc10b540"
+    },
+    {
+      "versao": 5,
+      "arquivo": "0002_v5.sql",
+      "sha256": "a8d3c1ac56797f33bdeef682c2615b0ac9a9945af5a1deab69499a23d98e0407"
     }
   ]
 }

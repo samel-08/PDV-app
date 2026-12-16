@@ -33,7 +33,10 @@ const pasta = resolve("prisma/postgresql/migrations");
 const manifestoArquivo = resolve(pasta, "manifest.json");
 const hash = (texto) => createHash("sha256").update(lf(texto)).digest("hex");
 /** Versão lógica do schema; acompanha SCHEMA_VERSION de scripts/db/migrate.ts. */
-const MIGRACOES = [{ versao: 4, arquivo: "0001_v4.sql" }];
+const MIGRACOES = [
+  { versao: 4, arquivo: "0001_v4.sql" },
+  { versao: 5, arquivo: "0002_v5.sql" },
+];
 
 function manifestoEsperado(schemaGerado) {
   return {

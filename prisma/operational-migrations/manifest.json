@@ -1,5 +1,5 @@
 {
-  "schema": "d9844f093163ba55693851a61063993e4000e9bbbae8d590f7f49c971bc41c48",
+  "schema": "8416dd05e9c095f0a6a40fc03074b62b3324462c68437c7a84b0147dafff9549",
   "files": {
     "000_foundation.sql": "f1d32d2bb9e12687720fa94e017d6b6da5fccdaa993c31704f0fcd55675795d2",
     "000_fresh.sql": "b2fe9fd899e9cbc47bea39f709d67b0440a773c7b77de024cd902d3765ec69d5",
@@ -7,6 +7,7 @@
     "002_constraints.sql": "deb1c406c3a7094f8d663adb94dfe5eba75d261b4456de7f89fba9823f13fb16",
     "003_identity.sql": "6e296e5206af3a97927c78138981d84986a8e10531b9651dfcf9f8d9d20fcdcf",
     "004_admin.sql": "03bd2e8cfa76882b33516302af880d4ae8a7a79896835d72913b325e59f26b74",
-    "005_pagamentos_usuarios.sql": "ef23bc22fed3e8b7f18426cd29dcba8522d0736a4a94ca59908b62822aaf975f"
+    "005_pagamentos_usuarios.sql": "ef23bc22fed3e8b7f18426cd29dcba8522d0736a4a94ca59908b62822aaf975f",
+    "006_seguranca_notificacoes.sql": "49dee2f5dc62e938f372a3361f5eb32a6eb4b21d287f1b1dd9d73210e59459a7"
   }
 }

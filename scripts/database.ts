@@ -14,7 +14,9 @@ async function main() {
         "A migração legada é exclusiva do SQLite. Para levar dados ao PostgreSQL use npm run db:transferir.",
       );
     const result = await preparePostgres(db);
-    console.log(`Banco PostgreSQL (schema ${result.schema}): ${result.mode}.`);
+    console.log(
+      `Banco PostgreSQL (schema ${result.schema}): ${result.mode}${result.de ? ` (v${result.de} → atual)` : ""}.`,
+    );
     return;
   }
   const owner =

@@ -7,8 +7,10 @@
  *   tocar no banco e aplica tudo em uma única transação (DDL transacional).
  * - Um advisory lock serializa instaladores concorrentes (réplicas subindo
  *   juntas).
- * - Atualizações futuras devem entrar como novos arquivos no manifesto, com
- *   versão incremental, nunca editando 0001_v4.sql.
+ * - Banco já instalado numa versão publicada (marcador conhecido) recebe só os
+ *   incrementos posteriores, na mesma transação. Faça pg_dump antes.
+ * - Novas versões entram como novos arquivos no manifesto; nunca edite um
+ *   arquivo já publicado (o checksum muda e o instalador recusa).
  */
 import type { PrismaClient } from "@prisma/client";
 import { readFile } from "node:fs/promises";
@@ -28,8 +30,16 @@ type Manifesto = {
 };
 
 export type ResultadoPostgres = {
-  mode: "fresh" | "current";
+  mode: "fresh" | "current" | "upgraded";
   schema: string;
+  /** Versão anterior, quando houve atualização. */
+  de?: number;
+};
+
+/** Marcadores (checksum do manifesto) das versões PostgreSQL publicadas. */
+const CHECKSUMS_CONHECIDOS: Record<number, string> = {
+  // commit 80c666b
+  4: "71520ceaf5822ee1b76be3ee55c225019d91c0064ad76f2e88cc4ae6d0057741",
 };
 
 /** Schema alvo indicado em ?schema= (padrão public), validado como identificador. */
@@ -64,7 +74,7 @@ export async function manifestoPostgres() {
     throw new Error(
       "prisma/postgresql/schema.prisma não corresponde ao manifesto. Rode npm run db:schema:postgres.",
     );
-  const arquivos: { arquivo: string; texto: string }[] = [];
+  const arquivos: { versao: number; arquivo: string; texto: string }[] = [];
   for (const migracao of manifesto.migracoes) {
     const texto = await readFile(
       join(pasta, "migrations", migracao.arquivo),
@@ -74,7 +84,7 @@ export async function manifestoPostgres() {
       throw new Error(
         `Migração ${migracao.arquivo} difere do manifesto (checksum). Nada foi aplicado.`,
       );
-    arquivos.push({ arquivo: migracao.arquivo, texto });
+    arquivos.push({ versao: migracao.versao, arquivo: migracao.arquivo, texto });
   }
   return { arquivos, checksum: hash(JSON.stringify(manifesto)) };
 }
@@ -107,6 +117,22 @@ export async function preparePostgres(
         >(`SELECT versao, checksum FROM "${schema}"."_PdvSchema" WHERE id = 1`);
         if (marca?.versao === SCHEMA_VERSION && marca.checksum === checksum)
           return { mode: "current" as const, schema };
+        if (
+          marca &&
+          marca.versao < SCHEMA_VERSION &&
+          CHECKSUMS_CONHECIDOS[marca.versao] === marca.checksum
+        ) {
+          await tx.$executeRawUnsafe(`SET LOCAL search_path TO "${schema}"`);
+          for (const { texto } of arquivos.filter((a) => a.versao > marca.versao))
+            for (const instrucao of instrucoesSql(texto))
+              await tx.$executeRawUnsafe(instrucao);
+          await tx.$executeRawUnsafe(
+            `UPDATE "_PdvSchema" SET "versao" = $1, "checksum" = $2 WHERE "id" = 1`,
+            SCHEMA_VERSION,
+            checksum,
+          );
+          return { mode: "upgraded" as const, schema, de: marca.versao };
+        }
         throw new Error(
           `Banco PostgreSQL com marcador v${marca?.versao ?? "?"} diferente do manifesto atual. Nada foi alterado.`,
         );

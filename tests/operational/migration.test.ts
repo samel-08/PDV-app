@@ -208,19 +208,25 @@ test("origem operacional sem fundação SaaS recebe empresa explícita sem usuá
   }
 });
 
-test("atualização incremental v2/v3 → v4: backup, dados preservados; marcador desconhecido é recusado", async () => {
-  // Marcadores gravados pelas versões publicadas (commits 81260f8 e b4df9a7).
+test("atualização incremental v2/v3/v4 → v5: backup, dados preservados; marcador desconhecido é recusado", async () => {
+  // Marcadores gravados pelas versões publicadas (commits 81260f8, b4df9a7 e 80c666b).
   const checksums: Record<number, string> = {
     2: "23675e4e81c8861b00701e4c6f515f760d1318da5a671a2950bb528242c515b7",
     3: "53e33debe9668bc6f248150d179ca3132e2dcc16d2f99de2995031b80cf96776",
+    4: "14485f459180e3d5bb850c3a7a9daceb8f27f28295abd4dcf32a9d64be0f8499",
   };
   /** Desfaz os artefatos posteriores à versão simulada, como num banco antigo. */
   const simular = async (db: PrismaClient, versao: number, checksum: string) => {
-    await db.$executeRawUnsafe('DROP INDEX "CobrancaLicenca_empresaId_chaveIdempotencia_key"');
-    for (const coluna of ["canceladaEm", "chaveIdempotencia", "checkoutUrl", "diasConcedidos", "estornadaEm", "metodo", "pixCopiaECola"])
-      await db.$executeRawUnsafe(`ALTER TABLE "CobrancaLicenca" DROP COLUMN "${coluna}"`);
-    await db.$executeRawUnsafe('ALTER TABLE "Plano" DROP COLUMN "valorCentavos"');
-    await db.$executeRawUnsafe('DROP TABLE "TokenRedefinicaoSenha"');
+    for (const tabela of ["SegundoFatorAdmin", "CodigoRecuperacaoAdmin", "NotificacaoEmpresa", "ConfiguracaoPlataforma"])
+      await db.$executeRawUnsafe(`DROP TABLE "${tabela}"`);
+    await db.$executeRawUnsafe('ALTER TABLE "TokenRedefinicaoSenha" DROP COLUMN "finalidade"');
+    if (versao <= 3) {
+      await db.$executeRawUnsafe('DROP INDEX "CobrancaLicenca_empresaId_chaveIdempotencia_key"');
+      for (const coluna of ["canceladaEm", "chaveIdempotencia", "checkoutUrl", "diasConcedidos", "estornadaEm", "metodo", "pixCopiaECola"])
+        await db.$executeRawUnsafe(`ALTER TABLE "CobrancaLicenca" DROP COLUMN "${coluna}"`);
+      await db.$executeRawUnsafe('ALTER TABLE "Plano" DROP COLUMN "valorCentavos"');
+      await db.$executeRawUnsafe('DROP TABLE "TokenRedefinicaoSenha"');
+    }
     if (versao === 2) await db.$executeRawUnsafe('DROP TABLE "SessaoAdmin"');
     await db.$executeRawUnsafe(
       "UPDATE _PdvSchema SET versao = ?, checksum = ? WHERE id = 1",
@@ -233,7 +239,7 @@ test("atualização incremental v2/v3 → v4: backup, dados preservados; marcado
       "SELECT name FROM sqlite_master WHERE name = ?",
       nome,
     );
-  for (const versao of [2, 3]) {
+  for (const versao of [2, 3, 4]) {
     const fixture = await freshDatabase();
     try {
       await prepareDatabase(fixture.db);
@@ -252,7 +258,8 @@ test("atualização incremental v2/v3 → v4: backup, dados preservados; marcado
         datasources: { db: { url: `file:${result.backup!.replaceAll("\\", "/")}` } },
       });
       try {
-        assert.deepEqual(await tabela(backup, "TokenRedefinicaoSenha"), []);
+        assert.deepEqual(await tabela(backup, "NotificacaoEmpresa"), []);
+        if (versao <= 3) assert.deepEqual(await tabela(backup, "TokenRedefinicaoSenha"), []);
         assert.equal(
           (await backup.$queryRaw<{ n: bigint }[]>`SELECT count(*) AS n FROM Usuario`)[0].n,
           BigInt(1),
@@ -262,6 +269,9 @@ test("atualização incremental v2/v3 → v4: backup, dados preservados; marcado
       }
       assert.equal(await fixture.db.sessaoAdmin.count(), 0);
       assert.equal(await fixture.db.tokenRedefinicaoSenha.count(), 0);
+      assert.equal(await fixture.db.notificacaoEmpresa.count(), 0);
+      assert.equal(await fixture.db.segundoFatorAdmin.count(), 0);
+      assert.equal(await fixture.db.configuracaoPlataforma.count(), 0);
       assert.equal((await fixture.db.plano.findMany()).length, 0);
       assert.equal(await fixture.db.usuario.count(), 1);
       assert.equal(
@@ -276,9 +286,9 @@ test("atualização incremental v2/v3 → v4: backup, dados preservados; marcado
   const other = await freshDatabase();
   try {
     await prepareDatabase(other.db);
-    await simular(other.db, 3, "checksum-de-outra-versao");
+    await simular(other.db, 4, "checksum-de-outra-versao");
     await assert.rejects(prepareDatabase(other.db), /não corresponde/);
-    assert.deepEqual(await tabela(other.db, "TokenRedefinicaoSenha"), []);
+    assert.deepEqual(await tabela(other.db, "NotificacaoEmpresa"), []);
   } finally {
     await other.close();
   }

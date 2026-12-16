@@ -247,6 +247,7 @@ model Empresa {
   licencas  LicencaEmpresa[]
   auditLogs AuditLog[]
   cobrancas CobrancaLicenca[]
+  notificacoes NotificacaoEmpresa[]
 
   @@index([status])
   @@index([nome])
@@ -281,6 +282,8 @@ model Usuario {
   auditLogs    AuditLog[]
   sessoesAdmin SessaoAdmin[]
   tokensSenha  TokenRedefinicaoSenha[]
+  segundoFator       SegundoFatorAdmin?
+  codigosRecuperacao CodigoRecuperacaoAdmin[]
 
   @@index([status])
   @@index([roleGlobal])
@@ -466,6 +469,8 @@ model TokenRedefinicaoSenha {
   criadoEm  DateTime  @default(now())
   expiraEm  DateTime
   usadoEm   DateTime?
+  /// REDEFINICAO (esqueci a senha / link do administrador) | CONVITE (primeiro acesso).
+  finalidade String   @default("REDEFINICAO")
 
   @@index([usuarioId, expiraEm])
 }
@@ -478,6 +483,68 @@ model SequenciaVenda {
 }
 
 /// Limitação compartilhada entre processos, sem armazenar o login em texto.
+/// Segundo fator (TOTP, RFC 6238) do administrador da plataforma.
+model SegundoFatorAdmin {
+  usuarioId      String    @id
+  usuario        Usuario   @relation(fields: [usuarioId], references: [id], onDelete: Cascade)
+  /// Segredo TOTP cifrado com AES-256-GCM (PDV_CHAVE_DADOS); nunca em texto puro.
+  segredoCifrado String
+  /// Nulo enquanto o cadastro não for confirmado com um código válido.
+  ativadoEm      DateTime?
+  /// Último passo de 30 s aceito: o mesmo código não vale duas vezes.
+  ultimoPasso    Int?
+  criadoEm       DateTime  @default(now())
+  atualizadoEm   DateTime  @updatedAt
+}
+
+/// Códigos de recuperação do segundo fator: uso único, guardados só como HMAC.
+model CodigoRecuperacaoAdmin {
+  id         String    @id @default(cuid())
+  usuarioId  String
+  usuario    Usuario   @relation(fields: [usuarioId], references: [id], onDelete: Cascade)
+  codigoHash String    @unique
+  usadoEm    DateTime?
+  criadoEm   DateTime  @default(now())
+
+  @@index([usuarioId])
+}
+
+/// Notificações internas da empresa (vencimento da assinatura). A chave impede duplicatas.
+model NotificacaoEmpresa {
+  id              String    @id @default(cuid())
+  empresaId       String
+  empresa         Empresa   @relation(fields: [empresaId], references: [id], onDelete: Cascade)
+  /// LICENCA_ANTECEDENCIA | LICENCA_VENCIMENTO | LICENCA_ATRASO
+  tipo            String
+  /// Deduplicação: tipo + licença + data de vencimento.
+  chave           String
+  titulo          String
+  mensagem        String
+  /// Caminho interno de ação (ex.: /assinatura).
+  link            String?
+  criadaEm        DateTime  @default(now())
+  lidaEm          DateTime?
+  lidaPor         String?
+  /// Fila de e-mail: nulo = ainda não enviado.
+  emailEnviadoEm  DateTime?
+  emailTentativas Int       @default(0)
+
+  @@unique([empresaId, chave])
+  @@index([empresaId, lidaEm])
+  @@index([emailEnviadoEm])
+}
+
+/// Regras da plataforma editáveis pelo Super Admin (registro único id = "global").
+model ConfiguracaoPlataforma {
+  id             String   @id
+  /// Dias de antecedência do aviso de vencimento.
+  avisoDias      Int
+  /// Dias de operação normal após o vencimento.
+  toleranciaDias Int
+  atualizadoPor  String?
+  atualizadoEm   DateTime @updatedAt
+}
+
 model LoginThrottle {
   id String @id
   tentativas Int @default(0)

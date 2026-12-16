@@ -32,11 +32,14 @@ const KNOWN_CHECKSUMS: Record<number, string> = {
   2: "23675e4e81c8861b00701e4c6f515f760d1318da5a671a2950bb528242c515b7",
   // commit b4df9a7
   3: "53e33debe9668bc6f248150d179ca3132e2dcc16d2f99de2995031b80cf96776",
+  // commit 80c666b
+  4: "14485f459180e3d5bb850c3a7a9daceb8f27f28295abd4dcf32a9d64be0f8499",
 };
 /** Incrementos por versão de origem; aplicados em ordem até a versão atual. */
 const INCREMENTS: { from: number; file: string }[] = [
   { from: 2, file: "004_admin.sql" },
   { from: 3, file: "005_pagamentos_usuarios.sql" },
+  { from: 4, file: "006_seguranca_notificacoes.sql" },
 ];
 const AFTER_V2 = INCREMENTS.map((step) => step.file);
 async function sql(name: string) {
