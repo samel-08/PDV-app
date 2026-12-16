@@ -172,15 +172,15 @@ export default function AdminEmpresaPage({ params }: { params: Promise<{ id: str
         <section className={`${cartao} space-y-4 lg:col-span-2`}>
           <h2 className="text-sm font-semibold">Ações da licença</h2>
           <div className="grid gap-3 sm:grid-cols-3">
-            <div>
-              <label className={rotulo}>Plano</label>
+            <label className="block">
+              <span className={rotulo}>Plano</span>
               <select className={campo} value={planoId} onChange={(ev) => setPlanoId(ev.target.value)}>
                 <option value="">{e.licenca ? `Atual: ${e.licenca.plano.nome}` : "Escolha"}</option>
                 {(planos.data ?? []).filter((p) => p.ativo).map((p) => (
                   <option key={p.id} value={p.id}>{p.nome} ({p.duracaoDias} dias)</option>
                 ))}
               </select>
-            </div>
+            </label>
             <div className="self-end">
               <button type="button" disabled={ocupado || !planoId} className={botaoSecundario}
                 onClick={() => licenca.mutate({ acao: "atribuir", planoId })}>
@@ -191,10 +191,10 @@ export default function AdminEmpresaPage({ params }: { params: Promise<{ id: str
           {e.licenca ? (
             <>
               <div className="grid gap-3 sm:grid-cols-3">
-                <div>
-                  <label className={rotulo}>Renovar por (dias)</label>
+                <label className="block">
+                  <span className={rotulo}>Renovar por (dias)</span>
                   <input type="number" min={1} max={366} placeholder={String(e.licenca.plano.duracaoDias)} className={campo} value={dias} onChange={(ev) => setDias(ev.target.value)} />
-                </div>
+                </label>
                 <div className="self-end">
                   <button type="button" disabled={ocupado || status === "CANCELADA"} className={botaoPrimario}
                     onClick={() => licenca.mutate({ acao: "renovar", ...(dias ? { dias: Number(dias) } : {}) })}>
@@ -203,10 +203,10 @@ export default function AdminEmpresaPage({ params }: { params: Promise<{ id: str
                 </div>
               </div>
               <div className="grid gap-3 sm:grid-cols-3">
-                <div className="sm:col-span-2">
-                  <label className={rotulo}>Motivo (obrigatório para suspender ou cancelar)</label>
+                <label className="block sm:col-span-2">
+                  <span className={rotulo}>Motivo (obrigatório para suspender ou cancelar)</span>
                   <input className={campo} value={motivo} maxLength={300} onChange={(ev) => setMotivo(ev.target.value)} />
-                </div>
+                </label>
                 <div className="flex flex-wrap items-end gap-2">
                   {status === "ATIVA" || status === "VENCIDA" ? (
                     <button type="button" disabled={ocupado} className={botaoSecundario} onClick={() => exigirMotivo("suspender")}>Suspender</button>
@@ -239,10 +239,10 @@ export default function AdminEmpresaPage({ params }: { params: Promise<{ id: str
         </div>
         {e.simulacaoPagamento && e.licenca ? (
           <form className="flex flex-wrap items-end gap-3" onSubmit={(ev) => { ev.preventDefault(); cobranca.mutate(); }}>
-            <div>
-              <label className={rotulo}>Valor (R$)</label>
+            <label className="block">
+              <span className={rotulo}>Valor (R$)</span>
               <input required inputMode="decimal" placeholder="0,00" className={campo} value={valor} onChange={(ev) => setValor(ev.target.value)} />
-            </div>
+            </label>
             <button type="submit" disabled={cobranca.isPending} className={botaoSecundario}>Gerar cobrança simulada</button>
           </form>
         ) : null}

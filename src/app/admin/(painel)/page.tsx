@@ -129,21 +129,21 @@ export default function AdminEmpresasPage() {
           }}
         >
           <h2 className="text-sm font-semibold sm:col-span-2 lg:col-span-4">Nova empresa</h2>
-          <div className="lg:col-span-2"><label className={rotulo}>Nome da loja</label><input required minLength={2} className={campo} value={form.nome} onChange={set("nome")} /></div>
-          <div><label className={rotulo}>CNPJ (opcional)</label><input className={campo} value={form.cnpj} onChange={set("cnpj")} /></div>
-          <div><label className={rotulo}>Telefone (opcional)</label><input className={campo} value={form.telefone} onChange={set("telefone")} /></div>
-          <div className="lg:col-span-2"><label className={rotulo}>E-mail da loja (opcional)</label><input type="email" className={campo} value={form.email} onChange={set("email")} /></div>
-          <div><label className={rotulo}>Plano</label>
+          <label className="block lg:col-span-2"><span className={rotulo}>Nome da loja</span><input required minLength={2} className={campo} value={form.nome} onChange={set("nome")} /></label>
+          <label className="block"><span className={rotulo}>CNPJ (opcional)</span><input className={campo} value={form.cnpj} onChange={set("cnpj")} /></label>
+          <label className="block"><span className={rotulo}>Telefone (opcional)</span><input className={campo} value={form.telefone} onChange={set("telefone")} /></label>
+          <label className="block lg:col-span-2"><span className={rotulo}>E-mail da loja (opcional)</span><input type="email" className={campo} value={form.email} onChange={set("email")} /></label>
+          <label className="block"><span className={rotulo}>Plano</span>
             <select required className={campo} value={form.planoId} onChange={set("planoId")}>
               <option value="">Escolha</option>
               {planosAtivos.map((p) => <option key={p.id} value={p.id}>{p.nome} ({p.duracaoDias} dias)</option>)}
             </select>
-          </div>
-          <div><label className={rotulo}>Dias iniciais (padrão do plano)</label><input type="number" min={1} max={366} className={campo} value={form.diasIniciais} onChange={set("diasIniciais")} /></div>
+          </label>
+          <label className="block"><span className={rotulo}>Dias iniciais (padrão do plano)</span><input type="number" min={1} max={366} className={campo} value={form.diasIniciais} onChange={set("diasIniciais")} /></label>
           <h3 className="mt-2 text-xs font-semibold uppercase tracking-wide text-zinc-500 sm:col-span-2 lg:col-span-4">Administrador da loja</h3>
-          <div><label className={rotulo}>Nome</label><input required minLength={2} className={campo} value={form.adminNome} onChange={set("adminNome")} /></div>
-          <div><label className={rotulo}>Login ou e-mail</label><input required className={campo} autoComplete="off" value={form.adminEmail} onChange={set("adminEmail")} /></div>
-          <div className="lg:col-span-2"><label className={rotulo}>Senha inicial (12 a 256 caracteres)</label><input required type="password" minLength={12} maxLength={256} autoComplete="new-password" className={campo} value={form.adminSenha} onChange={set("adminSenha")} /></div>
+          <label className="block"><span className={rotulo}>Nome</span><input required minLength={2} className={campo} value={form.adminNome} onChange={set("adminNome")} /></label>
+          <label className="block"><span className={rotulo}>Login ou e-mail</span><input required className={campo} autoComplete="off" value={form.adminEmail} onChange={set("adminEmail")} /></label>
+          <label className="block lg:col-span-2"><span className={rotulo}>Senha inicial (12 a 256 caracteres)</span><input required type="password" minLength={12} maxLength={256} autoComplete="new-password" className={campo} value={form.adminSenha} onChange={set("adminSenha")} /></label>
           <div className="flex gap-2 sm:col-span-2 lg:col-span-4">
             <button type="submit" disabled={criarEmpresa.isPending || !planosAtivos.length} className={botaoPrimario}>
               {criarEmpresa.isPending ? "Cadastrando..." : "Cadastrar"}
@@ -218,9 +218,9 @@ export default function AdminEmpresasPage() {
             criarPlano.mutate();
           }}
         >
-          <div><label className={rotulo}>Nome</label><input required minLength={2} className={campo} value={plano.nome} onChange={(e) => setPlano({ ...plano, nome: e.target.value })} /></div>
-          <div><label className={rotulo}>Duração (dias)</label><input required type="number" min={1} max={366} className={campo} value={plano.duracaoDias} onChange={(e) => setPlano({ ...plano, duracaoDias: e.target.value })} /></div>
-          <div><label className={rotulo}>Descrição (opcional)</label><input className={campo} value={plano.descricao} onChange={(e) => setPlano({ ...plano, descricao: e.target.value })} /></div>
+          <label className="block"><span className={rotulo}>Nome</span><input required minLength={2} className={campo} value={plano.nome} onChange={(e) => setPlano({ ...plano, nome: e.target.value })} /></label>
+          <label className="block"><span className={rotulo}>Duração (dias)</span><input required type="number" min={1} max={366} className={campo} value={plano.duracaoDias} onChange={(e) => setPlano({ ...plano, duracaoDias: e.target.value })} /></label>
+          <label className="block"><span className={rotulo}>Descrição (opcional)</span><input className={campo} value={plano.descricao} onChange={(e) => setPlano({ ...plano, descricao: e.target.value })} /></label>
           <div className="self-end"><button type="submit" disabled={criarPlano.isPending} className={botaoSecundario}>Criar plano</button></div>
         </form>
       </section>

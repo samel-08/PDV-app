@@ -3,7 +3,7 @@ import { PrismaClient } from "@prisma/client";
 import { writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { prepareDatabase } from "./db/migrate";
-import { provision } from "./provision";
+import { provision, provisionSuperAdmin } from "./provision";
 async function main() {
   const file = process.env.PDV_E2E_DATABASE_FILE;
   if (
@@ -82,6 +82,12 @@ async function main() {
       });
       users[cargo] = account.usuarioId;
     }
+    // Conta fictícia do painel da plataforma, sem vínculo com as lojas A/B.
+    await provisionSuperAdmin(db, {
+      nome: "Plataforma fictícia",
+      email: "plataforma@example.invalid",
+      password: "Somente-teste-123!A",
+    });
     await writeFile(
       resolve("work/e2e-current.json"),
       JSON.stringify({ file, users, runId: process.env.PDV_E2E_RUN_ID }),
