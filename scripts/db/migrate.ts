@@ -20,6 +20,16 @@ const tables = [
 const digest = (value: string) =>
   createHash("sha256").update(value.replace(/\r\n/g, "\n")).digest("hex");
 type Db = Prisma.TransactionClient;
+/** Versão atual do schema operacional gravada em _PdvSchema. */
+export const SCHEMA_VERSION = 3;
+/**
+ * Manifesto exato da versão 2 publicada (commit 81260f8). Só um banco com este
+ * marcador recebe a atualização incremental; qualquer outro é recusado.
+ */
+const V2_CHECKSUM =
+  "23675e4e81c8861b00701e4c6f515f760d1318da5a671a2950bb528242c515b7";
+/** Incrementos aplicados depois da versão 2, em ordem. */
+const AFTER_V2 = ["004_admin.sql"];
 async function sql(name: string) {
   return readFile(join(folder, name), "utf8");
 }
@@ -69,6 +79,27 @@ async function snapshot(db: Db) {
   return rows;
 }
 
+async function backupFile(db: PrismaClient, prefix: string) {
+  const info = await db.$queryRawUnsafe<{ name: string; file: string }[]>(
+    "PRAGMA database_list",
+  );
+  const file = info.find((d) => d.name === "main")?.file;
+  if (!file) throw new Error("O banco de origem precisa ser um arquivo SQLite.");
+  const backupDirectory = join(dirname(file), "backups");
+  await mkdir(backupDirectory, { recursive: true });
+  const backup = join(
+    backupDirectory,
+    `${prefix}-${Date.now()}-${randomUUID()}.db`,
+  );
+  await db.$executeRawUnsafe("VACUUM INTO ?", backup);
+  return backup;
+}
+
+async function assertForeignKeys(tx: Db) {
+  if ((await tx.$queryRawUnsafe<unknown[]>("PRAGMA foreign_key_check")).length)
+    throw new Error("Referências inválidas: migração revertida.");
+}
+
 /** Somente CLI/testes. Nunca é chamado pela inicialização do servidor web. */
 export async function prepareDatabase(
   db: PrismaClient,
@@ -83,9 +114,32 @@ export async function prepareDatabase(
     const version = await db.$queryRawUnsafe<
       { versao: number; checksum: string }[]
     >("SELECT versao, checksum FROM _PdvSchema WHERE id = 1");
-    if (Number(version[0]?.versao) !== 2 || version[0]?.checksum !== hash)
+    const installed = Number(version[0]?.versao);
+    if (installed === SCHEMA_VERSION && version[0]?.checksum === hash)
+      return { mode: "current" as const, backup: null };
+    if (installed !== 2 || version[0]?.checksum !== V2_CHECKSUM)
       throw new Error("Versão do banco não corresponde a esta aplicação.");
-    return { mode: "current" as const, backup: null };
+    // Atualização incremental v2 → v3: backup consistente antes, tudo numa transação.
+    const backup = await backupFile(db, "antes-v3");
+    try {
+      await db.$transaction(
+        async (tx) => {
+          for (const name of AFTER_V2) await execute(tx, await sql(name));
+          await assertForeignKeys(tx);
+          await tx.$executeRawUnsafe(
+            "UPDATE _PdvSchema SET versao = ?, checksum = ? WHERE id = 1",
+            SCHEMA_VERSION,
+            hash,
+          );
+        },
+        { timeout: 60000 },
+      );
+    } catch (error) {
+      throw new Error(
+        `A atualização foi revertida. Backup: ${backup}. ${error instanceof Error ? error.message : "Falha"}`,
+      );
+    }
+    return { mode: "upgraded" as const, backup };
   }
   const fresh = existing.length === 0;
   let backup: string | null = null;
@@ -99,19 +153,7 @@ export async function prepareDatabase(
       throw new Error(
         "Origem intermediária não reconhecida; nenhuma alteração aplicada.",
       );
-    const info = await db.$queryRawUnsafe<{ name: string; file: string }[]>(
-      "PRAGMA database_list",
-    );
-    const file = info.find((d) => d.name === "main")?.file;
-    if (!file)
-      throw new Error("O banco de origem precisa ser um arquivo SQLite.");
-    const backupDirectory = join(dirname(file), "backups");
-    await mkdir(backupDirectory, { recursive: true });
-    backup = join(
-      backupDirectory,
-      `antes-multiempresa-${Date.now()}-${randomUUID()}.db`,
-    );
-    await db.$executeRawUnsafe("VACUUM INTO ?", backup);
+    backup = await backupFile(db, "antes-multiempresa");
   }
   await db.$executeRawUnsafe("PRAGMA foreign_keys = OFF");
   try {
@@ -158,16 +200,14 @@ export async function prepareDatabase(
               },
             });
         }
-        if (
-          (await tx.$queryRawUnsafe<unknown[]>("PRAGMA foreign_key_check"))
-            .length
-        )
-          throw new Error("Referências inválidas: migração revertida.");
+        for (const name of AFTER_V2) await execute(tx, await sql(name));
+        await assertForeignKeys(tx);
         await tx.$executeRawUnsafe(
           "CREATE TABLE _PdvSchema (id INTEGER PRIMARY KEY, versao INTEGER NOT NULL, checksum TEXT NOT NULL)",
         );
         await tx.$executeRawUnsafe(
-          "INSERT INTO _PdvSchema (id, versao, checksum) VALUES (1, 2, ?)",
+          "INSERT INTO _PdvSchema (id, versao, checksum) VALUES (1, ?, ?)",
+          SCHEMA_VERSION,
           hash,
         );
       },

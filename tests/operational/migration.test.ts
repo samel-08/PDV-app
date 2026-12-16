@@ -207,3 +207,59 @@ test("origem operacional sem fundação SaaS recebe empresa explícita sem usuá
     await lab.close();
   }
 });
+
+test("atualização v2 → v3: backup, sessões do painel e dados preservados; v2 desconhecida é recusada", async () => {
+  // Marcador gravado pela versão 2 publicada (manifesto do commit 81260f8).
+  const v2 = "23675e4e81c8861b00701e4c6f515f760d1318da5a671a2950bb528242c515b7";
+  const asV2 = async (db: PrismaClient, checksum: string) => {
+    await db.$executeRawUnsafe('DROP TABLE "SessaoAdmin"');
+    await db.$executeRawUnsafe(
+      "UPDATE _PdvSchema SET versao = 2, checksum = ? WHERE id = 1",
+      checksum,
+    );
+  };
+  const fixture = await freshDatabase();
+  const other = await freshDatabase();
+  try {
+    await prepareDatabase(fixture.db);
+    await provision(fixture.db, {
+      empresaId: "a",
+      empresaNome: "Loja A",
+      nome: "Dono A",
+      email: "a@example.invalid",
+      password: "Senha-ficticia-A-123!",
+    });
+    await asV2(fixture.db, v2);
+    const result = await prepareDatabase(fixture.db);
+    assert.equal(result.mode, "upgraded");
+    assert.ok(result.backup);
+    const backup = new PrismaClient({
+      datasources: { db: { url: `file:${result.backup!.replaceAll("\\", "/")}` } },
+    });
+    try {
+      const tabelas = await backup.$queryRaw<{ name: string }[]>`SELECT name FROM sqlite_master WHERE name = 'SessaoAdmin'`;
+      assert.deepEqual(tabelas, []);
+      assert.equal(await backup.usuario.count(), 1);
+    } finally {
+      await backup.$disconnect();
+    }
+    assert.equal(await fixture.db.sessaoAdmin.count(), 0);
+    assert.equal(await fixture.db.usuario.count(), 1);
+    assert.equal(
+      (await fixture.db.$queryRaw<{ versao: number }[]>`SELECT versao FROM _PdvSchema`)[0].versao,
+      3,
+    );
+    assert.equal((await prepareDatabase(fixture.db)).mode, "current");
+
+    await prepareDatabase(other.db);
+    await asV2(other.db, "checksum-de-outra-versao");
+    await assert.rejects(prepareDatabase(other.db), /não corresponde/);
+    assert.deepEqual(
+      await other.db.$queryRaw<{ name: string }[]>`SELECT name FROM sqlite_master WHERE name = 'SessaoAdmin'`,
+      [],
+    );
+  } finally {
+    await fixture.close();
+    await other.close();
+  }
+});

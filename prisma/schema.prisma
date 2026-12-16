@@ -274,8 +274,9 @@ model Usuario {
   createdAt  DateTime @default(now())
   updatedAt  DateTime @updatedAt
 
-  empresas  UsuarioEmpresa[]
-  auditLogs AuditLog[]
+  empresas     UsuarioEmpresa[]
+  auditLogs    AuditLog[]
+  sessoesAdmin SessaoAdmin[]
 
   @@index([status])
   @@index([roleGlobal])
@@ -322,12 +323,14 @@ model Plano {
   @@index([ativo])
 }
 
-/// Licenca de uso por empresa. Controlara bloqueio operacional nas proximas fases.
+/// Licenca de uso por empresa. Uma linha vigente por empresa (a mais recente);
+/// renovacoes atualizam expiraEm e o historico fica em AuditLog/CobrancaLicenca.
 model LicencaEmpresa {
   id             String   @id @default(cuid())
   empresaId      String
   planoId        String
-  /// ATIVA | VENCIDA | BLOQUEADA | CANCELADA
+  /// ATIVA | SUSPENSA | CANCELADA. VENCIDA e derivada de expiraEm + tolerancia;
+  /// valores antigos BLOQUEADA/VENCIDA sao lidos como SUSPENSA/ATIVA por data.
   status         String   @default("ATIVA")
   inicioEm       DateTime @default(now())
   expiraEm       DateTime
@@ -367,12 +370,12 @@ model AuditLog {
   @@index([createdByRole, createdAt])
 }
 
-/// Cobranca de licenca para futura integracao com Mercado Pago ou Asaas.
+/// Cobranca da mensalidade do PDV (nunca pagamentos das vendas do lojista).
 model CobrancaLicenca {
   id          String    @id @default(cuid())
   empresaId   String
   planoId     String
-  /// MERCADO_PAGO | ASAAS
+  /// SIMULADO (local) | ASAAS | MERCADO_PAGO (futuros)
   provider    String
   providerRef String?
   valor       Decimal
@@ -417,6 +420,18 @@ model SessaoUsuario {
   criadaEm DateTime @default(now())
   expiraEm DateTime
   revogadaEm DateTime?
+  @@index([usuarioId, expiraEm])
+}
+
+/// Sessão revogável do painel da plataforma (SUPER_ADMIN), separada das sessões operacionais.
+model SessaoAdmin {
+  id         String    @id
+  usuarioId  String
+  usuario    Usuario   @relation(fields: [usuarioId], references: [id], onDelete: Cascade)
+  criadaEm   DateTime  @default(now())
+  expiraEm   DateTime
+  revogadaEm DateTime?
+
   @@index([usuarioId, expiraEm])
 }
 
