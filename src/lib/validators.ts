@@ -3,6 +3,20 @@ import { z } from "zod";
 export const UNIDADES = ["KG", "UN", "CX", "G"] as const;
 export type UnidadeMedida = (typeof UNIDADES)[number];
 
+/**
+ * Valor em reais vindo da interface: no máximo 2 casas, limite de 10 milhões e
+ * arredondado ao centavo exato (elimina ruído de ponto flutuante antes de
+ * gravar em Float/DOUBLE PRECISION). Ver docs/postgresql-producao.md.
+ */
+const dinheiro = (mensagem = "Informe o valor com no máximo duas casas decimais.") =>
+  z.coerce
+    .number()
+    .finite()
+    .nonnegative()
+    .max(9_999_999.99)
+    .refine((v) => Math.abs(v * 100 - Math.round(v * 100)) < 1e-6, mensagem)
+    .transform((v) => Math.round(v * 100) / 100);
+
 export const FORMAS_PAGAMENTO = ["DINHEIRO", "PIX", "CREDITO", "DEBITO", "OUTROS"] as const;
 export type FormaPagamento = (typeof FORMAS_PAGAMENTO)[number];
 
@@ -17,8 +31,8 @@ const categoriaIdField = z
 export const produtoCreateSchema = z.object({
   nome: z.string().min(1, "Informe o nome."),
   codigo: z.string().min(1, "Informe o código.").max(64),
-  precoCusto: z.coerce.number().nonnegative(),
-  precoVenda: z.coerce.number().nonnegative(),
+  precoCusto: dinheiro(),
+  precoVenda: dinheiro(),
   markupPercent: z.coerce.number().optional(),
   unidadeMedida: z.enum(UNIDADES).default("UN"),
   estoqueAtual: z.coerce.number().optional().default(0),
@@ -55,16 +69,16 @@ export const vendaCreateSchema = z.object({
 });
 
 export const caixaAbrirSchema = z.object({
-  valorInicial: z.coerce.number().nonnegative(),
+  valorInicial: dinheiro(),
 });
 
 export const caixaValorSchema = z.object({
-  valor: z.coerce.number().positive(),
+  valor: dinheiro().refine((v) => v > 0, "O valor deve ser positivo."),
   descricao: z.string().max(200).optional(),
 });
 
 export const caixaFecharSchema = z.object({
-  saldoInformado: z.coerce.number().nonnegative().optional(),
+  saldoInformado: dinheiro().optional(),
 });
 
 export const ajusteEstoqueSchema = z.object({

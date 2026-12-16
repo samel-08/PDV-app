@@ -3,6 +3,7 @@ import { prisma } from "@/lib/db";
 import { empresaId, AccessError } from "@/lib/tenant-context";
 import { tenantRoute, MANAGERS } from "@/lib/tenant-route";
 import { caixaValorSchema } from "@/lib/validators";
+import { travarCaixaAberto } from "@/lib/caixa-service";
 export async function POST(req: Request) {
   return tenantRoute(req, MANAGERS, async () => {
     const body = caixaValorSchema.parse(await req.json());
@@ -11,6 +12,7 @@ export async function POST(req: Request) {
         where: { status: "ABERTO" },
       });
       if (!session) throw new AccessError("Não há caixa aberto.", 400);
+      await travarCaixaAberto(tx, session.id);
       return tx.movimentacaoCaixa.create({
         data: {
           empresaId: empresaId(),

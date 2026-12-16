@@ -5,12 +5,15 @@
   "scripts": {
     "dev": "next dev",
     "dev:webpack": "next dev --webpack",
-    "build": "prisma generate && next build",
+    "build": "node scripts/db/prisma-generate.mjs && next build",
     "start": "next start",
     "start:local": "next start -H 127.0.0.1 -p 3000",
     "lint": "next lint",
-    "postinstall": "prisma generate",
+    "postinstall": "node scripts/db/prisma-generate.mjs",
     "db:push": "node --env-file=.env --import tsx scripts/database.ts init",
+    "db:generate": "node scripts/db/prisma-generate.mjs",
+    "db:schema:postgres": "node scripts/db/schema-postgres.mjs && node scripts/db/schema-postgres.mjs --check",
+    "db:transferir": "node --env-file=.env --import tsx scripts/db/transferir-sqlite-postgres.ts",
     "db:seed": "prisma db seed",
     "demo:setup": "node scripts/demo.mjs setup",
     "demo:dev": "node scripts/demo.mjs dev",
@@ -26,7 +29,8 @@
     "test:operational": "tsx --test tests/operational/migration.test.ts tests/operational/scope.test.ts tests/operational/auth.test.ts",
     "test:e2e": "node scripts/run-e2e.mjs",
     "test:indicadores": "tsx --test tests/indicadores.test.ts",
-    "test:plataforma": "tsx --test tests/plataforma/licenca-regras.test.ts tests/plataforma/exportacao.test.ts tests/plataforma/plataforma.test.ts"
+    "test:plataforma": "tsx --test tests/plataforma/licenca-regras.test.ts tests/plataforma/exportacao.test.ts tests/plataforma/plataforma.test.ts",
+    "test:postgres": "node scripts/test-postgres.mjs"
   },
   "dependencies": {
     "@prisma/client": "^6.7.0",

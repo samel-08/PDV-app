@@ -2,6 +2,7 @@ import { tenantRoute } from "@/lib/tenant-route";
 import { CARGOS } from "@/lib/tenant-context";
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
+import { contemTexto } from "@/lib/db-provedor";
 
 export async function GET(req: Request) {
   return tenantRoute(req, CARGOS, async () => {
@@ -33,7 +34,7 @@ export async function GET(req: Request) {
     const rows = await prisma.produto.findMany({
       where: {
         ativo: true,
-        OR: [{ nome: { contains: q } }, { codigo: { contains: q } }],
+        OR: [{ nome: contemTexto(q) }, { codigo: contemTexto(q) }],
       },
       take: 20,
       orderBy: { nome: "asc" },

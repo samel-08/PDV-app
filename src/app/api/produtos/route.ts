@@ -7,6 +7,7 @@ import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { produtoCreateSchema } from "@/lib/validators";
 import { markupFromPrecos, margemFromPrecos } from "@/lib/produto-precos";
+import { contemTexto } from "@/lib/db-provedor";
 
 export async function GET(req: Request) {
   return tenantRoute(req, CARGOS, async () => {
@@ -23,9 +24,9 @@ export async function GET(req: Request) {
 
     if (q) {
       where.OR = [
-        { nome: { contains: q } },
-        { codigo: { contains: q } },
-        { categoria: { nome: { contains: q } } },
+        { nome: contemTexto(q) },
+        { codigo: contemTexto(q) },
+        { categoria: { nome: contemTexto(q) } },
       ];
     }
     if (ativo === "ativo") where.ativo = true;

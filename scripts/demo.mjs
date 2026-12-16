@@ -55,6 +55,7 @@ const env = {
   ...process.env,
   ...settings,
   DATABASE_URL: databaseUrl,
+  PDV_DB_PROVIDER: "sqlite",
   PDV_COOKIE_SECURE: "false",
   MIGRATION_EMPRESA_ID: "demo_empresa",
   MIGRATION_EMPRESA_NOME: "Comércio Demonstração",
@@ -72,6 +73,9 @@ function run(script, args = []) {
   if (result.error) throw result.error;
   if (result.status !== 0) process.exit(result.status ?? 1);
 }
+// A demonstração é sempre SQLite: garante o cliente Prisma desse provedor
+// mesmo que o .env do projeto aponte para PostgreSQL.
+run("../scripts/db/prisma-generate.mjs");
 if (command === "setup") {
   // Cria somente um arquivo novo; nunca trunca um banco existente.
   if (!existsSync(join(root, "prisma", "demo.db"))) {

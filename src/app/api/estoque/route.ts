@@ -5,6 +5,7 @@ import { NextResponse } from "next/server";
 import type { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { ajusteEstoqueSchema } from "@/lib/validators";
+import { contemTexto } from "@/lib/db-provedor";
 
 export async function POST(req: Request) {
   return tenantRoute(req, MANAGERS, async () => {
@@ -66,7 +67,7 @@ export async function GET(req: Request) {
     if (produtoId) where.produtoId = produtoId;
     if (q) {
       where.produto = {
-        OR: [{ nome: { contains: q } }, { codigo: { contains: q } }],
+        OR: [{ nome: contemTexto(q) }, { codigo: contemTexto(q) }],
       };
     }
 

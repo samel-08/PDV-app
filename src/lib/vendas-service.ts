@@ -3,7 +3,7 @@ import { calcularPagamentos } from "@/lib/pagamentos";
 import { prisma } from "@/lib/db";
 import { empresaId, tenantContext, AccessError } from "@/lib/tenant-context";
 import type { FormaPagamento } from "@/lib/validators";
-import { getCaixaAberto } from "@/lib/caixa-service";
+import { getCaixaAberto, travarCaixaAberto } from "@/lib/caixa-service";
 export type ItemInput = { produtoId: string; quantidade: number };
 export type PagamentoInput = { formaPagamento: FormaPagamento; valor: number };
 export async function getConfigSistema() {
@@ -48,6 +48,7 @@ export async function finalizarVenda(input: {
           "Não há caixa aberto. Abra o caixa antes de vender.",
           400,
         );
+      await travarCaixaAberto(tx, caixa.id);
       const config = await tx.configSistema.findUniqueOrThrow({
         where: { empresaId: empresaId() },
       });

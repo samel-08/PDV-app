@@ -1,0 +1,11 @@
+{
+  "versao": 4,
+  "schema": "db7638c27aac77250c63fab46b4a6fced9b2401ea9c6cd066d122593b6e77997",
+  "migracoes": [
+    {
+      "versao": 4,
+      "arquivo": "0001_v4.sql",
+      "sha256": "606b1a490e097d495e09688cab9a8f5d6781e8db95e9c50289352461cc10b540"
+    }
+  ]
+}

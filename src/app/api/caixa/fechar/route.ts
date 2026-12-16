@@ -4,6 +4,7 @@ import { empresaId, tenantContext, AccessError } from "@/lib/tenant-context";
 import { MANAGERS, tenantRoute } from "@/lib/tenant-route";
 import { caixaFecharSchema } from "@/lib/validators";
 import { calcularRelatorioCaixa } from "@/lib/caixa-relatorio";
+import { travarCaixaAberto } from "@/lib/caixa-service";
 export async function POST(req: Request) {
   return tenantRoute(req, MANAGERS, async () => {
     const parsed = caixaFecharSchema.parse(await req.json());
@@ -12,6 +13,9 @@ export async function POST(req: Request) {
         where: { status: "ABERTO" },
       });
       if (!session) throw new AccessError("Não há caixa aberto.", 400);
+      // Trava a sessão antes de somar: vendas concorrentes terminam antes da
+      // soma ou falham depois do fechamento (PostgreSQL READ COMMITTED).
+      await travarCaixaAberto(tx, session.id);
       const sum = await tx.movimentacaoCaixa.aggregate({
         where: { caixaSessaoId: session.id },
         _sum: { valor: true },

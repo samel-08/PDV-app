@@ -277,6 +277,7 @@ model Usuario {
   empresas     UsuarioEmpresa[]
   auditLogs    AuditLog[]
   sessoesAdmin SessaoAdmin[]
+  tokensSenha  TokenRedefinicaoSenha[]
 
   @@index([status])
   @@index([roleGlobal])
@@ -313,6 +314,9 @@ model Plano {
   descricao   String?
   /// Duracao padrao para renovacao de licencas.
   duracaoDias Int
+  /// Valor de referencia da mensalidade em centavos, definido pelo super admin.
+  /// Nulo = checkout indisponivel. Cada cobranca guarda o valor do momento.
+  valorCentavos Int?
   ativo       Boolean  @default(true)
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
@@ -379,17 +383,30 @@ model CobrancaLicenca {
   provider    String
   providerRef String?
   valor       Decimal
-  /// PENDENTE | PAGO | CANCELADO | EXPIRADO
+  /// PENDENTE | PAGO | CANCELADO | EXPIRADO | ESTORNADO
   status      String    @default("PENDENTE")
   vencimento  DateTime?
   pagoEm      DateTime?
   createdAt   DateTime  @default(now())
   updatedAt   DateTime  @updatedAt
+  /// PIX | CARTAO | BOLETO, conforme as capacidades do provedor.
+  metodo            String?
+  /// Pagina de pagamento hospedada pelo provedor: o PDV nunca recebe dados de cartao.
+  checkoutUrl       String?
+  /// Codigo Pix copia e cola devolvido pelo provedor.
+  pixCopiaECola     String?
+  /// Dias de licenca concedidos pelo pagamento; revertidos em caso de estorno.
+  diasConcedidos    Int?
+  /// Impede cobranca duplicada por duplo clique ou reenvio do checkout.
+  chaveIdempotencia String?
+  canceladaEm       DateTime?
+  estornadaEm       DateTime?
 
   empresa Empresa @relation(fields: [empresaId], references: [id], onDelete: Cascade)
   plano   Plano   @relation(fields: [planoId], references: [id], onDelete: Restrict)
 
   @@unique([provider, providerRef])
+  @@unique([empresaId, chaveIdempotencia])
   @@index([empresaId, status])
   @@index([planoId])
 }
@@ -431,6 +448,21 @@ model SessaoAdmin {
   criadaEm   DateTime  @default(now())
   expiraEm   DateTime
   revogadaEm DateTime?
+
+  @@index([usuarioId, expiraEm])
+}
+
+/// Token de uso único para redefinir senha. Só o hash SHA-256 é guardado.
+model TokenRedefinicaoSenha {
+  id        String    @id @default(cuid())
+  usuarioId String
+  usuario   Usuario   @relation(fields: [usuarioId], references: [id], onDelete: Cascade)
+  tokenHash String    @unique
+  /// Usuário que gerou o link (administrador da loja ou da plataforma).
+  criadoPor String?
+  criadoEm  DateTime  @default(now())
+  expiraEm  DateTime
+  usadoEm   DateTime?
 
   @@index([usuarioId, expiraEm])
 }

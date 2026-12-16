@@ -3,7 +3,7 @@ import test from "node:test";
 import { PrismaClient } from "@prisma/client";
 import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
 import { resolve, join } from "node:path";
-import { prepareDatabase } from "../../scripts/db/migrate";
+import { prepareDatabase, SCHEMA_VERSION } from "../../scripts/db/migrate";
 import { TenantLab } from "../../scripts/tenant-lab/lab";
 import { provision } from "../../scripts/provision";
 import { verifyPassword } from "../../src/lib/password";
@@ -208,58 +208,78 @@ test("origem operacional sem fundação SaaS recebe empresa explícita sem usuá
   }
 });
 
-test("atualização v2 → v3: backup, sessões do painel e dados preservados; v2 desconhecida é recusada", async () => {
-  // Marcador gravado pela versão 2 publicada (manifesto do commit 81260f8).
-  const v2 = "23675e4e81c8861b00701e4c6f515f760d1318da5a671a2950bb528242c515b7";
-  const asV2 = async (db: PrismaClient, checksum: string) => {
-    await db.$executeRawUnsafe('DROP TABLE "SessaoAdmin"');
+test("atualização incremental v2/v3 → v4: backup, dados preservados; marcador desconhecido é recusado", async () => {
+  // Marcadores gravados pelas versões publicadas (commits 81260f8 e b4df9a7).
+  const checksums: Record<number, string> = {
+    2: "23675e4e81c8861b00701e4c6f515f760d1318da5a671a2950bb528242c515b7",
+    3: "53e33debe9668bc6f248150d179ca3132e2dcc16d2f99de2995031b80cf96776",
+  };
+  /** Desfaz os artefatos posteriores à versão simulada, como num banco antigo. */
+  const simular = async (db: PrismaClient, versao: number, checksum: string) => {
+    await db.$executeRawUnsafe('DROP INDEX "CobrancaLicenca_empresaId_chaveIdempotencia_key"');
+    for (const coluna of ["canceladaEm", "chaveIdempotencia", "checkoutUrl", "diasConcedidos", "estornadaEm", "metodo", "pixCopiaECola"])
+      await db.$executeRawUnsafe(`ALTER TABLE "CobrancaLicenca" DROP COLUMN "${coluna}"`);
+    await db.$executeRawUnsafe('ALTER TABLE "Plano" DROP COLUMN "valorCentavos"');
+    await db.$executeRawUnsafe('DROP TABLE "TokenRedefinicaoSenha"');
+    if (versao === 2) await db.$executeRawUnsafe('DROP TABLE "SessaoAdmin"');
     await db.$executeRawUnsafe(
-      "UPDATE _PdvSchema SET versao = 2, checksum = ? WHERE id = 1",
+      "UPDATE _PdvSchema SET versao = ?, checksum = ? WHERE id = 1",
+      versao,
       checksum,
     );
   };
-  const fixture = await freshDatabase();
+  const tabela = (db: PrismaClient, nome: string) =>
+    db.$queryRawUnsafe<{ name: string }[]>(
+      "SELECT name FROM sqlite_master WHERE name = ?",
+      nome,
+    );
+  for (const versao of [2, 3]) {
+    const fixture = await freshDatabase();
+    try {
+      await prepareDatabase(fixture.db);
+      await provision(fixture.db, {
+        empresaId: "a",
+        empresaNome: "Loja A",
+        nome: "Dono A",
+        email: "a@example.invalid",
+        password: "Senha-ficticia-A-123!",
+      });
+      await simular(fixture.db, versao, checksums[versao]);
+      const result = await prepareDatabase(fixture.db);
+      assert.equal(result.mode, "upgraded");
+      assert.ok(result.backup);
+      const backup = new PrismaClient({
+        datasources: { db: { url: `file:${result.backup!.replaceAll("\\", "/")}` } },
+      });
+      try {
+        assert.deepEqual(await tabela(backup, "TokenRedefinicaoSenha"), []);
+        assert.equal(
+          (await backup.$queryRaw<{ n: bigint }[]>`SELECT count(*) AS n FROM Usuario`)[0].n,
+          BigInt(1),
+        );
+      } finally {
+        await backup.$disconnect();
+      }
+      assert.equal(await fixture.db.sessaoAdmin.count(), 0);
+      assert.equal(await fixture.db.tokenRedefinicaoSenha.count(), 0);
+      assert.equal((await fixture.db.plano.findMany()).length, 0);
+      assert.equal(await fixture.db.usuario.count(), 1);
+      assert.equal(
+        (await fixture.db.$queryRaw<{ versao: number }[]>`SELECT versao FROM _PdvSchema`)[0].versao,
+        SCHEMA_VERSION,
+      );
+      assert.equal((await prepareDatabase(fixture.db)).mode, "current");
+    } finally {
+      await fixture.close();
+    }
+  }
   const other = await freshDatabase();
   try {
-    await prepareDatabase(fixture.db);
-    await provision(fixture.db, {
-      empresaId: "a",
-      empresaNome: "Loja A",
-      nome: "Dono A",
-      email: "a@example.invalid",
-      password: "Senha-ficticia-A-123!",
-    });
-    await asV2(fixture.db, v2);
-    const result = await prepareDatabase(fixture.db);
-    assert.equal(result.mode, "upgraded");
-    assert.ok(result.backup);
-    const backup = new PrismaClient({
-      datasources: { db: { url: `file:${result.backup!.replaceAll("\\", "/")}` } },
-    });
-    try {
-      const tabelas = await backup.$queryRaw<{ name: string }[]>`SELECT name FROM sqlite_master WHERE name = 'SessaoAdmin'`;
-      assert.deepEqual(tabelas, []);
-      assert.equal(await backup.usuario.count(), 1);
-    } finally {
-      await backup.$disconnect();
-    }
-    assert.equal(await fixture.db.sessaoAdmin.count(), 0);
-    assert.equal(await fixture.db.usuario.count(), 1);
-    assert.equal(
-      (await fixture.db.$queryRaw<{ versao: number }[]>`SELECT versao FROM _PdvSchema`)[0].versao,
-      3,
-    );
-    assert.equal((await prepareDatabase(fixture.db)).mode, "current");
-
     await prepareDatabase(other.db);
-    await asV2(other.db, "checksum-de-outra-versao");
+    await simular(other.db, 3, "checksum-de-outra-versao");
     await assert.rejects(prepareDatabase(other.db), /não corresponde/);
-    assert.deepEqual(
-      await other.db.$queryRaw<{ name: string }[]>`SELECT name FROM sqlite_master WHERE name = 'SessaoAdmin'`,
-      [],
-    );
+    assert.deepEqual(await tabela(other.db, "TokenRedefinicaoSenha"), []);
   } finally {
-    await fixture.close();
     await other.close();
   }
 });

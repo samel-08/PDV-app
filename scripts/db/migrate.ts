@@ -20,16 +20,25 @@ const tables = [
 const digest = (value: string) =>
   createHash("sha256").update(value.replace(/\r\n/g, "\n")).digest("hex");
 type Db = Prisma.TransactionClient;
+import { SCHEMA_VERSION } from "../../src/lib/versao-schema";
 /** Versão atual do schema operacional gravada em _PdvSchema. */
-export const SCHEMA_VERSION = 3;
+export { SCHEMA_VERSION };
 /**
- * Manifesto exato da versão 2 publicada (commit 81260f8). Só um banco com este
- * marcador recebe a atualização incremental; qualquer outro é recusado.
+ * Manifestos exatos das versões publicadas. Só um banco com um destes
+ * marcadores recebe a atualização incremental; qualquer outro é recusado.
  */
-const V2_CHECKSUM =
-  "23675e4e81c8861b00701e4c6f515f760d1318da5a671a2950bb528242c515b7";
-/** Incrementos aplicados depois da versão 2, em ordem. */
-const AFTER_V2 = ["004_admin.sql"];
+const KNOWN_CHECKSUMS: Record<number, string> = {
+  // commit 81260f8
+  2: "23675e4e81c8861b00701e4c6f515f760d1318da5a671a2950bb528242c515b7",
+  // commit b4df9a7
+  3: "53e33debe9668bc6f248150d179ca3132e2dcc16d2f99de2995031b80cf96776",
+};
+/** Incrementos por versão de origem; aplicados em ordem até a versão atual. */
+const INCREMENTS: { from: number; file: string }[] = [
+  { from: 2, file: "004_admin.sql" },
+  { from: 3, file: "005_pagamentos_usuarios.sql" },
+];
+const AFTER_V2 = INCREMENTS.map((step) => step.file);
 async function sql(name: string) {
   return readFile(join(folder, name), "utf8");
 }
@@ -117,14 +126,18 @@ export async function prepareDatabase(
     const installed = Number(version[0]?.versao);
     if (installed === SCHEMA_VERSION && version[0]?.checksum === hash)
       return { mode: "current" as const, backup: null };
-    if (installed !== 2 || version[0]?.checksum !== V2_CHECKSUM)
+    if (
+      !KNOWN_CHECKSUMS[installed] ||
+      version[0]?.checksum !== KNOWN_CHECKSUMS[installed]
+    )
       throw new Error("Versão do banco não corresponde a esta aplicação.");
-    // Atualização incremental v2 → v3: backup consistente antes, tudo numa transação.
-    const backup = await backupFile(db, "antes-v3");
+    // Atualização incremental: backup consistente antes, tudo numa transação.
+    const backup = await backupFile(db, `antes-v${SCHEMA_VERSION}`);
     try {
       await db.$transaction(
         async (tx) => {
-          for (const name of AFTER_V2) await execute(tx, await sql(name));
+          for (const step of INCREMENTS.filter((s) => s.from >= installed))
+            await execute(tx, await sql(step.file));
           await assertForeignKeys(tx);
           await tx.$executeRawUnsafe(
             "UPDATE _PdvSchema SET versao = ?, checksum = ? WHERE id = 1",
