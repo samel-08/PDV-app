@@ -37,24 +37,26 @@ export async function getCaixaAberto() {
   });
 }
 
+/** Saldo da sessão em centavos. */
 export async function calcularSaldoSessao(caixaSessaoId: string): Promise<number> {
   const agg = await prisma.movimentacaoCaixa.aggregate({
     where: { caixaSessaoId },
-    _sum: { valor: true },
+    _sum: { valorCentavos: true },
   });
-  return agg._sum.valor ?? 0;
+  return agg._sum.valorCentavos ?? 0;
 }
 
+/** Entradas e saídas da sessão em centavos. */
 export async function totaisMovimentacao(caixaSessaoId: string) {
   const rows = await prisma.movimentacaoCaixa.findMany({
     where: { caixaSessaoId },
-    select: { valor: true },
+    select: { valorCentavos: true },
   });
   let entradas = 0;
   let saidas = 0;
   for (const r of rows) {
-    if (r.valor >= 0) entradas += r.valor;
-    else saidas += -r.valor;
+    if (r.valorCentavos >= 0) entradas += r.valorCentavos;
+    else saidas -= r.valorCentavos;
   }
   return { entradas, saidas };
 }

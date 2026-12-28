@@ -16,6 +16,7 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
+import { centavosDeNumero, reais } from "@/lib/dinheiro";
 import { formatBRL } from "@/lib/format";
 
 export type DashboardChartsData = {
@@ -33,8 +34,8 @@ function compactProdutosChart(rows: { name: string; value: number }[]) {
     .slice()
     .sort((a, b) => b.value - a.value);
   const top = sorted.slice(0, PRODUTOS_CHART_LIMIT);
-  const outros = sorted.slice(PRODUTOS_CHART_LIMIT).reduce((sum, row) => sum + row.value, 0);
-  return outros > 0 ? [...top, { name: "Outros", value: Math.round(outros * 100) / 100 }] : top;
+  const outros = sorted.slice(PRODUTOS_CHART_LIMIT).reduce((sum, row) => sum + centavosDeNumero(row.value), 0);
+  return outros > 0 ? [...top, { name: "Outros", value: reais(outros) }] : top;
 }
 
 function DashboardChartsInner({ data }: { data: DashboardChartsData }) {

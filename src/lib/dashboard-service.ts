@@ -1,4 +1,5 @@
 import { prisma } from "@/lib/db";
+import { mediaCentavos, milesimos, normalizarQuantidade, reais, subtotalCentavos } from "@/lib/dinheiro";
 
 function startOfMonth(d: Date) {
   return new Date(d.getFullYear(), d.getMonth(), 1, 0, 0, 0, 0);
@@ -20,7 +21,7 @@ function labelPagamento(p: string) {
 
 /** Agrega vendas por mes em memoria apos uma unica leitura (menos round-trips ao SQLite). */
 function bucketVendasPorMes(
-  vendas: { createdAt: Date; total: number }[],
+  vendas: { createdAt: Date; totalCentavos: number }[],
   now: Date
 ): { key: string; label: string; total: number; qtd: number }[] {
   const meses: { key: string; label: string; total: number; qtd: number }[] = [];
@@ -35,14 +36,14 @@ function bucketVendasPorMes(
     for (const v of vendas) {
       const t = new Date(v.createdAt).getTime();
       if (t >= t0 && t <= t1) {
-        total += v.total;
+        total += v.totalCentavos;
         qtd += 1;
       }
     }
     meses.push({
       key: `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`,
       label: new Intl.DateTimeFormat("pt-BR", { month: "short", year: "2-digit" }).format(d),
-      total: Math.round(total * 100) / 100,
+      total: reais(total),
       qtd,
     });
   }
@@ -67,7 +68,7 @@ async function buildProdutosMaisVendidos(limit: number): Promise<ProdutoMaisVend
     where: { venda: { status: "CONCLUIDA" } },
     select: {
       quantidade: true,
-      subtotal: true,
+      subtotalCentavos: true,
       produtoId: true,
       produto: { select: { nome: true } },
     },
@@ -78,16 +79,16 @@ async function buildProdutosMaisVendidos(limit: number): Promise<ProdutoMaisVend
   const map = new Map<string, { nome: string; qtd: number; total: number }>();
   for (const it of itens) {
     const cur = map.get(it.produtoId) ?? { nome: it.produto.nome, qtd: 0, total: 0 };
-    cur.qtd += it.quantidade;
-    cur.total += it.subtotal;
+    cur.qtd += milesimos(it.quantidade);
+    cur.total += it.subtotalCentavos;
     map.set(it.produtoId, cur);
   }
 
   return [...map.values()]
     .map((v) => ({
       nome: v.nome,
-      quantidade: Math.round(v.qtd * 1000) / 1000,
-      totalVendido: Math.round(v.total * 100) / 100,
+      quantidade: v.qtd / 1000,
+      totalVendido: reais(v.total),
     }))
     .sort((a, b) => b.quantidade - a.quantidade)
     .slice(0, limit);
@@ -127,7 +128,7 @@ async function buildProdutosParados(limit: number, now: Date): Promise<ProdutoPa
     if (!ultima || ultima < cutoff) {
       parados.push({
         nome: p.nome,
-        estoqueAtual: Math.round(p.estoqueAtual * 1000) / 1000,
+        estoqueAtual: normalizarQuantidade(p.estoqueAtual),
         ultimaVendaEm: ultima ? ultima.toISOString() : null,
       });
     }
@@ -155,47 +156,49 @@ export async function getDashboardData(now = new Date()) {
     prisma.venda.findMany({
       where: { createdAt: { gte: from, lte: to }, status: "CONCLUIDA" },
       select: {
-        total: true,
+        totalCentavos: true,
         formaPagamento: true,
-        troco: true,
+        trocoCentavos: true,
         createdAt: true,
-        pagamentos: { select: { formaPagamento: true, valor: true } },
+        pagamentos: { select: { formaPagamento: true, valorCentavos: true } },
       },
     }),
     prisma.venda.aggregate({
       where: { status: "CONCLUIDA" },
       _count: true,
-      _sum: { total: true },
+      _sum: { totalCentavos: true },
     }),
     prisma.itensVenda.findMany({
       where: { venda: { createdAt: { gte: from, lte: to }, status: "CONCLUIDA" } },
       select: {
         quantidade: true,
-        precoUnitario: true,
-        precoCustoSnapshot: true,
+        precoCustoSnapshotCentavos: true,
         produtoId: true,
-        subtotal: true,
+        subtotalCentavos: true,
         produto: { select: { nome: true } },
       },
     }),
     prisma.venda.findMany({
       where: { createdAt: { gte: windowStart, lte: to }, status: "CONCLUIDA" },
-      select: { createdAt: true, total: true },
+      select: { createdAt: true, totalCentavos: true },
     }),
     buildProdutosMaisVendidos(5),
     buildProdutosParados(5, now),
   ]);
 
-  const totalMes = vendasMes.reduce((a, v) => a + v.total, 0);
+  const totalMes = vendasMes.reduce((a, v) => a + v.totalCentavos, 0);
   const qtdMes = vendasMes.length;
-  const ticketMedioMes = qtdMes ? totalMes / qtdMes : 0;
+  const ticketMedioMes = mediaCentavos(totalMes, qtdMes);
 
-  const totalGeral = vendasAgg._sum.total ?? 0;
+  const totalGeral = vendasAgg._sum.totalCentavos ?? 0;
   const qtdGeral = vendasAgg._count;
-  const ticketMedioGeral = qtdGeral ? totalGeral / qtdGeral : 0;
+  const ticketMedioGeral = mediaCentavos(totalGeral, qtdGeral);
 
+  // Receita gravada no item menos o custo arredondado pela mesma regra do subtotal:
+  // o lucro fecha com o total vendido, centavo a centavo.
   const lucroMes = itensMes.reduce(
-    (acc, it) => acc + (it.precoUnitario - it.precoCustoSnapshot) * it.quantidade,
+    (acc, it) =>
+      acc + it.subtotalCentavos - subtotalCentavos(it.precoCustoSnapshotCentavos, it.quantidade),
     0
   );
 
@@ -206,14 +209,14 @@ export async function getDashboardData(now = new Date()) {
       qtd: 0,
       total: 0,
     };
-    cur.qtd += it.quantidade;
-    cur.total += it.subtotal;
+    cur.qtd += milesimos(it.quantidade);
+    cur.total += it.subtotalCentavos;
     byProd.set(it.produtoId, cur);
   }
   let produtoMaisVendido: { nome: string; qtd: number } | null = null;
   for (const [, v] of byProd) {
-    if (!produtoMaisVendido || v.qtd > produtoMaisVendido.qtd) {
-      produtoMaisVendido = { nome: v.nome, qtd: v.qtd };
+    if (!produtoMaisVendido || v.qtd / 1000 > produtoMaisVendido.qtd) {
+      produtoMaisVendido = { nome: v.nome, qtd: v.qtd / 1000 };
     }
   }
 
@@ -222,32 +225,32 @@ export async function getDashboardData(now = new Date()) {
     if (venda.pagamentos.length > 0) {
       for (const pagamento of venda.pagamentos) {
         pagamentoMes[pagamento.formaPagamento] =
-          (pagamentoMes[pagamento.formaPagamento] ?? 0) + pagamento.valor;
+          (pagamentoMes[pagamento.formaPagamento] ?? 0) + pagamento.valorCentavos;
       }
-      pagamentoMes.DINHEIRO = (pagamentoMes.DINHEIRO ?? 0) - venda.troco;
+      pagamentoMes.DINHEIRO = (pagamentoMes.DINHEIRO ?? 0) - venda.trocoCentavos;
     } else {
-      pagamentoMes[venda.formaPagamento] = (pagamentoMes[venda.formaPagamento] ?? 0) + venda.total;
+      pagamentoMes[venda.formaPagamento] = (pagamentoMes[venda.formaPagamento] ?? 0) + venda.totalCentavos;
     }
   }
 
   const meses = bucketVendasPorMes(vendasJanela6m, now);
 
   const vendasPorProduto = [...byProd.values()]
-    .map((v) => ({ name: v.nome, value: Math.round(v.total * 100) / 100 }))
+    .map((v) => ({ name: v.nome, value: reais(v.total) }))
     .sort((a, b) => b.value - a.value);
 
   return {
-    totalMes: Math.round(totalMes * 100) / 100,
+    totalMes: reais(totalMes),
     qtdMes,
-    ticketMedioMes: Math.round(ticketMedioMes * 100) / 100,
-    ticketMedioGeral: Math.round(ticketMedioGeral * 100) / 100,
-    lucroMes: Math.round(lucroMes * 100) / 100,
+    ticketMedioMes: reais(ticketMedioMes),
+    ticketMedioGeral: reais(ticketMedioGeral),
+    lucroMes: reais(lucroMes),
     produtoMaisVendido,
     vendasPorProduto,
     vendasMensais: meses,
     pagamentoMes: Object.entries(pagamentoMes).map(([name, value]) => ({
       name: labelPagamento(name),
-      value: Math.round(value * 100) / 100,
+      value: reais(value),
     })),
     produtosMaisVendidos,
     produtosParados,

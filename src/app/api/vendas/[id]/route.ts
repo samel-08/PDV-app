@@ -1,6 +1,7 @@
 import { tenantRoute } from "@/lib/tenant-route";
 import { CARGOS } from "@/lib/tenant-context";
 import { NextResponse } from "next/server";
+import { emReais } from "@/lib/dinheiro";
 import { prisma } from "@/lib/db";
 
 type Ctx = { params: Promise<{ id: string }> };
@@ -21,7 +22,7 @@ export async function GET(_req: Request, ctx: Ctx) {
         { error: "Venda não encontrada." },
         { status: 404 },
       );
-    return NextResponse.json(v);
+    return NextResponse.json(emReais(v));
   });
 }
 

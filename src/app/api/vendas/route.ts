@@ -2,6 +2,7 @@ import { tenantRoute } from "@/lib/tenant-route";
 import { CARGOS } from "@/lib/tenant-context";
 import { NextResponse } from "next/server";
 import type { Prisma } from "@prisma/client";
+import { emReais } from "@/lib/dinheiro";
 import { prisma } from "@/lib/db";
 import { vendaCreateSchema } from "@/lib/validators";
 import { finalizarVenda } from "@/lib/vendas-service";
@@ -46,7 +47,7 @@ export async function GET(req: Request) {
     ]);
 
     return NextResponse.json({
-      data: rows,
+      data: rows.map(emReais),
       page,
       pageSize,
       total,
@@ -84,7 +85,7 @@ export async function POST(req: Request) {
         pagamentos: true,
       },
     });
-    return NextResponse.json(full, { status: 201 });
+    return NextResponse.json(full && emReais(full), { status: 201 });
   });
 }
 

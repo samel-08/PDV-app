@@ -4,6 +4,7 @@ import { tenantRoute, MANAGERS } from "@/lib/tenant-route";
 import { CARGOS } from "@/lib/tenant-context";
 import { NextResponse } from "next/server";
 import type { Prisma } from "@prisma/client";
+import { emReais, gravarCentavos, reais } from "@/lib/dinheiro";
 import { prisma } from "@/lib/db";
 import { produtoCreateSchema } from "@/lib/validators";
 import { markupFromPrecos, margemFromPrecos } from "@/lib/produto-precos";
@@ -46,9 +47,9 @@ export async function GET(req: Request) {
 
     return NextResponse.json({
       data: rows.map((p) => ({
-        ...p,
-        margemPercent: margemFromPrecos(p.precoCusto, p.precoVenda),
-        lucroEstimado: Math.round((p.precoVenda - p.precoCusto) * 100) / 100,
+        ...emReais(p),
+        margemPercent: margemFromPrecos(p.precoCustoCentavos, p.precoVendaCentavos),
+        lucroEstimado: reais(p.precoVendaCentavos - p.precoCustoCentavos),
       })),
       page,
       pageSize,
@@ -76,15 +77,20 @@ export async function POST(req: Request) {
         parsed.precoCusto,
         parsed.precoVenda,
       );
-      const { markupPercent: _drop, ...rest } = parsed;
+      const { markupPercent: _drop, precoCusto, precoVenda, ...rest } = parsed;
       const p = await prisma.produto.create({
-        data: { empresaId: empresaId(), ...rest, markupPercent },
+        data: {
+          empresaId: empresaId(),
+          ...rest,
+          ...gravarCentavos({ precoCusto, precoVenda }),
+          markupPercent,
+        },
       });
       const full = await prisma.produto.findUnique({
         where: { id: p.id },
         include: { categoria: { select: { id: true, nome: true } } },
       });
-      return NextResponse.json(full, { status: 201 });
+      return NextResponse.json(full && emReais(full), { status: 201 });
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : "Erro ao salvar.";
       if (

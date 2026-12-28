@@ -1,4 +1,5 @@
 import { empresaId } from "@/lib/tenant-context";
+import { gravarCentavos } from "@/lib/dinheiro";
 import { prisma } from "@/lib/db";
 import { markupFromPrecos } from "@/lib/produto-precos";
 import type {
@@ -74,16 +75,18 @@ export async function importProdutosFromRows(
             }
 
             const markupPercent = markupFromPrecos(
-              row.precoCusto,
-              row.precoVenda,
+              row.precoCustoCentavos,
+              row.precoVendaCentavos,
             );
             await tx.produto.create({
               data: {
                 empresaId: empresaId(),
                 codigo: row.codigo,
                 nome: row.nome.slice(0, 500),
-                precoCusto: row.precoCusto,
-                precoVenda: row.precoVenda,
+                ...gravarCentavos({
+                  precoCusto: row.precoCustoCentavos,
+                  precoVenda: row.precoVendaCentavos,
+                }),
                 markupPercent,
                 unidadeMedida: row.unidadeMedida,
                 categoriaId,

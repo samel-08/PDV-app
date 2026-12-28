@@ -1,4 +1,5 @@
 import { parse } from "csv-parse/sync";
+import { centavosDePlanilha } from "@/lib/dinheiro";
 import type { UnidadeMedida } from "@/lib/validators";
 import { UNIDADES } from "@/lib/validators";
 
@@ -122,8 +123,8 @@ export type NormalizedProdutoRow = {
   codigo: string;
   nome: string;
   categoriaNome: string;
-  precoCusto: number;
-  precoVenda: number;
+  precoCustoCentavos: number;
+  precoVendaCentavos: number;
   unidadeMedida: UnidadeMedida;
 };
 
@@ -192,13 +193,13 @@ export function parseProdutosCsv(text: string): {
     }
     const codigoFinal = codigo.slice(0, 64);
 
-    const precoCusto = parseDecimalValue(resolveField(record, "custo"));
-    const precoVenda = parseDecimalValue(resolveField(record, "precoVenda"));
-    if (!Number.isFinite(precoCusto) || precoCusto < 0) {
+    const precoCustoCentavos = centavosDePlanilha(resolveField(record, "custo"));
+    const precoVendaCentavos = centavosDePlanilha(resolveField(record, "precoVenda"));
+    if (Number.isNaN(precoCustoCentavos)) {
       logs.push({ level: "warn", line, message: `Custo inválido para "${codigoFinal}". Linha ignorada.` });
       continue;
     }
-    if (!Number.isFinite(precoVenda) || precoVenda < 0) {
+    if (Number.isNaN(precoVendaCentavos)) {
       logs.push({ level: "warn", line, message: `Preço de venda inválido para "${codigoFinal}". Linha ignorada.` });
       continue;
     }
@@ -219,8 +220,8 @@ export function parseProdutosCsv(text: string): {
       codigo: codigoFinal,
       nome: nome.slice(0, 200),
       categoriaNome: resolveField(record, "categoria"),
-      precoCusto: Math.round(precoCusto * 100) / 100,
-      precoVenda: Math.round(precoVenda * 100) / 100,
+      precoCustoCentavos,
+      precoVendaCentavos,
       unidadeMedida,
     });
   }

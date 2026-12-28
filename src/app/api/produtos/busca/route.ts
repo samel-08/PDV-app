@@ -1,6 +1,7 @@
 import { tenantRoute } from "@/lib/tenant-route";
 import { CARGOS } from "@/lib/tenant-context";
 import { NextResponse } from "next/server";
+import { emReais } from "@/lib/dinheiro";
 import { prisma } from "@/lib/db";
 import { contemTexto } from "@/lib/db-provedor";
 
@@ -20,13 +21,13 @@ export async function GET(req: Request) {
           id: true,
           codigo: true,
           nome: true,
-          precoVenda: true,
+          precoVendaCentavos: true,
           unidadeMedida: true,
           ativo: true,
         },
       });
 
-      return NextResponse.json({ data: produto ? [produto] : [] });
+      return NextResponse.json({ data: produto ? [emReais(produto)] : [] });
     }
 
     if (!q) return NextResponse.json({ data: [] });
@@ -42,13 +43,13 @@ export async function GET(req: Request) {
         id: true,
         codigo: true,
         nome: true,
-        precoVenda: true,
+        precoVendaCentavos: true,
         unidadeMedida: true,
         ativo: true,
       },
     });
 
-    return NextResponse.json({ data: rows });
+    return NextResponse.json({ data: rows.map(emReais) });
   });
 }
 

@@ -1,21 +1,29 @@
 import { z } from "zod";
+import { centavosDeNumero, MAXIMO_ENTRADA_CENTAVOS, normalizarQuantidade } from "@/lib/dinheiro";
 
 export const UNIDADES = ["KG", "UN", "CX", "G"] as const;
 export type UnidadeMedida = (typeof UNIDADES)[number];
 
 /**
- * Valor em reais vindo da interface: no máximo 2 casas, limite de 10 milhões e
- * arredondado ao centavo exato (elimina ruído de ponto flutuante antes de
- * gravar em Float/DOUBLE PRECISION). Ver docs/postgresql-producao.md.
+ * Valor em reais vindo da API (número, ou texto com ponto decimal), entregue em
+ * CENTAVOS inteiros. No máximo duas casas e R$ 9.999.999,99.
  */
 const dinheiro = (mensagem = "Informe o valor com no máximo duas casas decimais.") =>
-  z.coerce
-    .number()
-    .finite()
-    .nonnegative()
-    .max(9_999_999.99)
-    .refine((v) => Math.abs(v * 100 - Math.round(v * 100)) < 1e-6, mensagem)
-    .transform((v) => Math.round(v * 100) / 100);
+  z
+    .union([z.number(), z.string().trim().regex(/^\d+(\.\d+)?$/, "Informe um valor válido.").transform(Number)])
+    .pipe(z.number().finite().nonnegative().max(MAXIMO_ENTRADA_CENTAVOS / 100))
+    .transform((valor, ctx) => {
+      const centavos = centavosDeNumero(valor);
+      if (Number.isNaN(centavos)) {
+        ctx.addIssue({ code: z.ZodIssueCode.custom, message: mensagem });
+        return z.NEVER;
+      }
+      return centavos;
+    });
+
+/** Quantidade ou saldo com até três casas (gramas); sobras são arredondadas. */
+const quantidadeEstoque = () =>
+  z.coerce.number().finite().min(-1_000_000_000).max(1_000_000_000).transform(normalizarQuantidade);
 
 export const FORMAS_PAGAMENTO = ["DINHEIRO", "PIX", "CREDITO", "DEBITO", "OUTROS"] as const;
 export type FormaPagamento = (typeof FORMAS_PAGAMENTO)[number];
@@ -28,6 +36,7 @@ const categoriaIdField = z
     return v;
   });
 
+/** precoCusto e precoVenda saem em centavos. */
 export const produtoCreateSchema = z.object({
   nome: z.string().min(1, "Informe o nome."),
   codigo: z.string().min(1, "Informe o código.").max(64),
@@ -35,8 +44,8 @@ export const produtoCreateSchema = z.object({
   precoVenda: dinheiro(),
   markupPercent: z.coerce.number().optional(),
   unidadeMedida: z.enum(UNIDADES).default("UN"),
-  estoqueAtual: z.coerce.number().optional().default(0),
-  estoqueMinimo: z.coerce.number().optional().default(0),
+  estoqueAtual: quantidadeEstoque().optional().default(0),
+  estoqueMinimo: quantidadeEstoque().optional().default(0),
   categoriaId: categoriaIdField,
   ativo: z.coerce.boolean().optional().default(true),
 });
@@ -47,11 +56,15 @@ export const categoriaCreateSchema = z.object({
   nome: z.string().min(1, "Informe o nome da categoria.").max(80),
 });
 
-export const pagamentoSchema = z.object({
-  formaPagamento: z.enum(FORMAS_PAGAMENTO),
-  valor: z.coerce.number().finite().positive("Valor do pagamento deve ser positivo.")
-    .multipleOf(0.01, "Informe o pagamento com no máximo duas casas decimais."),
-});
+export const pagamentoSchema = z
+  .object({
+    formaPagamento: z.enum(FORMAS_PAGAMENTO),
+    valor: dinheiro("Informe o pagamento com no máximo duas casas decimais.").refine(
+      (centavos) => centavos > 0,
+      "Valor do pagamento deve ser positivo.",
+    ),
+  })
+  .transform(({ formaPagamento, valor }) => ({ formaPagamento, valorCentavos: valor }));
 
 export const vendaCreateSchema = z.object({
   itens: z
@@ -65,9 +78,9 @@ export const vendaCreateSchema = z.object({
     )
     .min(1),
   pagamentos: z.array(pagamentoSchema).min(1, "Informe pelo menos uma forma de pagamento."),
-  valorRecebido: z.coerce.number().nonnegative().optional(),
 });
 
+/** Os valores do caixa saem em centavos. */
 export const caixaAbrirSchema = z.object({
   valorInicial: dinheiro(),
 });
@@ -84,7 +97,7 @@ export const caixaFecharSchema = z.object({
 export const ajusteEstoqueSchema = z.object({
   produtoId: z.string().min(1),
   tipo: z.enum(["ENTRADA", "SAIDA", "AJUSTE"]),
-  quantidade: z.coerce.number().positive("Quantidade deve ser positiva."),
+  quantidade: quantidadeEstoque().refine((n) => n > 0, "Quantidade deve ser positiva."),
   motivo: z.string().min(1, "Motivo é obrigatório.").max(200),
 });
 

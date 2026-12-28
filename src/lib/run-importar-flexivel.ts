@@ -3,6 +3,7 @@ import { empresaId } from "@/lib/tenant-context";
  * Executa a importacao flexivel de produtos no banco.
  * Suporta modos: ignorar existentes / atualizar existentes.
  */
+import { gravarCentavos } from "@/lib/dinheiro";
 import { prisma } from "@/lib/db";
 import { markupFromPrecos } from "@/lib/produto-precos";
 import type {
@@ -98,16 +99,18 @@ export async function importarProdutosFlexivel(
               }
 
               const markupPercent = markupFromPrecos(
-                row.precoCusto,
-                row.precoVenda,
+                row.precoCustoCentavos,
+                row.precoVendaCentavos,
               );
               await tx.produto.update({
                 where: { id: existingId },
                 data: {
                   empresaId: empresaId(),
                   nome: row.nome,
-                  precoCusto: row.precoCusto,
-                  precoVenda: row.precoVenda,
+                  ...gravarCentavos({
+                    precoCusto: row.precoCustoCentavos,
+                    precoVenda: row.precoVendaCentavos,
+                  }),
                   markupPercent,
                   unidadeMedida: row.unidadeMedida,
                   ...(row.estoqueAtualMapped
@@ -146,16 +149,18 @@ export async function importarProdutosFlexivel(
             }
 
             const markupPercent = markupFromPrecos(
-              row.precoCusto,
-              row.precoVenda,
+              row.precoCustoCentavos,
+              row.precoVendaCentavos,
             );
             await tx.produto.create({
               data: {
                 empresaId: empresaId(),
                 codigo,
                 nome: row.nome,
-                precoCusto: row.precoCusto,
-                precoVenda: row.precoVenda,
+                ...gravarCentavos({
+                  precoCusto: row.precoCustoCentavos,
+                  precoVenda: row.precoVendaCentavos,
+                }),
                 markupPercent,
                 unidadeMedida: row.unidadeMedida,
                 estoqueAtual: row.estoqueAtual,

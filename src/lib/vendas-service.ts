@@ -1,11 +1,20 @@
 import { createHash } from "node:crypto";
+import {
+  gravarCentavos,
+  LIMITE_CENTAVOS,
+  normalizarQuantidade,
+  reais,
+  subtotalCentavos,
+} from "@/lib/dinheiro";
+import { movimentarSaldo, travarProduto } from "@/lib/estoque-service";
 import { calcularPagamentos } from "@/lib/pagamentos";
 import { prisma } from "@/lib/db";
+import { transacaoOperacional } from "@/lib/transacao";
 import { empresaId, tenantContext, AccessError } from "@/lib/tenant-context";
 import type { FormaPagamento } from "@/lib/validators";
 import { getCaixaAberto, travarCaixaAberto } from "@/lib/caixa-service";
 export type ItemInput = { produtoId: string; quantidade: number };
-export type PagamentoInput = { formaPagamento: FormaPagamento; valor: number };
+export type PagamentoInput = { formaPagamento: FormaPagamento; valorCentavos: number };
 export async function getConfigSistema() {
   return prisma.configSistema.findUniqueOrThrow({
     where: { empresaId: empresaId() },
@@ -20,26 +29,38 @@ export async function finalizarVenda(input: {
   if (!itens.length || !pagamentos.length)
     throw new AccessError("Informe itens e pagamentos.", 400);
   const requisicaoHash = createHash("sha256")
-    .update(JSON.stringify({ itens, pagamentos }))
+    .update(
+      // Formato publicado antes da v6 (valor em reais): uma repetição que
+      // atravessa a atualização continua reconhecida.
+      JSON.stringify({
+        itens,
+        pagamentos: pagamentos.map((p) => ({
+          formaPagamento: p.formaPagamento,
+          valor: reais(p.valorCentavos),
+        })),
+      }),
+    )
     .digest("hex");
-  return prisma.$transaction(
+  return transacaoOperacional(
     async (tx) => {
-      const old = await tx.venda.findUnique({
-        where: {
-          empresaId_chaveIdempotencia: {
-            empresaId: empresaId(),
-            chaveIdempotencia,
+      const repetida = async () => {
+        const anterior = await tx.venda.findUnique({
+          where: {
+            empresaId_chaveIdempotencia: {
+              empresaId: empresaId(),
+              chaveIdempotencia,
+            },
           },
-        },
-      });
-      if (old) {
-        if (old.requisicaoHash !== requisicaoHash)
+        });
+        if (anterior && anterior.requisicaoHash !== requisicaoHash)
           throw new AccessError(
             "Esta finalização já foi usada com outros dados.",
             409,
           );
-        return old;
-      }
+        return anterior;
+      };
+      const old = await repetida();
+      if (old) return old;
       const caixa = await tx.caixaSessao.findFirst({
         where: { status: "ABERTO" },
       });
@@ -49,39 +70,49 @@ export async function finalizarVenda(input: {
           400,
         );
       await travarCaixaAberto(tx, caixa.id);
+      // O mesmo envio em paralelo espera a trava e encontra aqui a venda pronta.
+      const simultanea = await repetida();
+      if (simultanea) return simultanea;
       const config = await tx.configSistema.findUniqueOrThrow({
         where: { empresaId: empresaId() },
       });
       const ids = [...new Set(itens.map((item) => item.produtoId))];
+      // Em ordem fixa: duas vendas com os mesmos produtos não se travam mutuamente.
+      for (const id of [...ids].sort()) await travarProduto(tx, id);
       const produtos = await tx.produto.findMany({
         where: { id: { in: ids }, ativo: true },
       });
       if (produtos.length !== ids.length)
         throw new AccessError("Produto não encontrado ou indisponível.", 404);
       const products = new Map(produtos.map((p) => [p.id, p]));
-      let total = 0;
+      let totalCentavos = 0;
       const quantities = new Map<string, number>();
       const linhas = itens.map((item) => {
         const product = products.get(item.produtoId)!;
-        const subtotal =
-          Math.round(product.precoVenda * item.quantidade * 100) / 100;
-        total = Math.round((total + subtotal) * 100) / 100;
+        const quantidade = normalizarQuantidade(item.quantidade);
+        const subtotal = subtotalCentavos(product.precoVendaCentavos, quantidade);
+        totalCentavos += subtotal;
         quantities.set(
           product.id,
-          Math.round(
-            ((quantities.get(product.id) ?? 0) + item.quantidade) * 1000,
-          ) / 1000,
+          normalizarQuantidade((quantities.get(product.id) ?? 0) + quantidade),
         );
         return {
           produtoId: product.id,
-          quantidade: item.quantidade,
-          precoUnitario: product.precoVenda,
-          precoCustoSnapshot: product.precoCusto,
+          quantidade,
+          precoUnitario: product.precoVendaCentavos,
+          precoCustoSnapshot: product.precoCustoCentavos,
           subtotal,
         };
       });
-      const { totalPago, valorDinheiro, troco, suficiente, excedenteValido } =
-        calcularPagamentos(total, pagamentos);
+      const {
+        pagoCentavos,
+        dinheiroCentavos,
+        trocoCentavos,
+        suficiente,
+        excedenteValido,
+      } = calcularPagamentos(totalCentavos, pagamentos);
+      if (Math.max(totalCentavos, pagoCentavos) > LIMITE_CENTAVOS)
+        throw new AccessError("O valor da venda está acima do limite permitido.", 400);
       if (!suficiente) throw new AccessError("Pagamento insuficiente.", 400);
       if (!excedenteValido)
         throw new AccessError(
@@ -94,20 +125,13 @@ export async function finalizarVenda(input: {
         update: { ultimoNumero: { increment: 1 } },
       });
       for (const [id, quantity] of quantities) {
-        const changed = await tx.produto.updateMany({
-          where: {
-            id,
-            ...(config.permitirEstoqueNegativo
-              ? {}
-              : { estoqueAtual: { gte: quantity } }),
-          },
-          data: { estoqueAtual: { decrement: quantity } },
-        });
-        if (changed.count !== 1)
-          throw new AccessError(
-            "Estoque insuficiente para concluir a venda.",
-            409,
-          );
+        await movimentarSaldo(
+          tx,
+          products.get(id)!,
+          -quantity,
+          config.permitirEstoqueNegativo,
+          "Estoque insuficiente para concluir a venda.",
+        );
       }
       const formaPagamento =
         pagamentos.length === 1 ? pagamentos[0].formaPagamento : "MULTIPLO";
@@ -118,16 +142,24 @@ export async function finalizarVenda(input: {
           chaveIdempotencia,
           requisicaoHash,
           numero: sequence.ultimoNumero,
-          total,
           formaPagamento,
-          valorRecebido: totalPago,
-          troco,
+          ...gravarCentavos({
+            total: totalCentavos,
+            valorRecebido: pagoCentavos,
+            troco: trocoCentavos,
+          }),
           caixaSessaoId: caixa.id,
-          itens: { create: linhas },
+          itens: {
+            create: linhas.map(({ produtoId, quantidade, ...valores }) => ({
+              produtoId,
+              quantidade,
+              ...gravarCentavos(valores),
+            })),
+          },
           pagamentos: {
             create: pagamentos.map((p) => ({
               formaPagamento: p.formaPagamento,
-              valor: p.valor,
+              ...gravarCentavos({ valor: p.valorCentavos }),
             })),
           },
         },
@@ -150,13 +182,12 @@ export async function finalizarVenda(input: {
           caixaSessaoId: caixa.id,
           referenciaVendaId: sale.id,
           tipo: "VENDA",
-          valor: Math.round((valorDinheiro - troco) * 100) / 100,
+          ...gravarCentavos({ valor: dinheiroCentavos - trocoCentavos }),
           descricao: `Venda #${sale.numero} (${formaPagamento})`,
         },
       });
       return sale;
     },
-    { maxWait: 10000, timeout: 20000 },
   );
 }
 export async function getCaixaAbertoOrNull() {

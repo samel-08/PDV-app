@@ -4,6 +4,7 @@
  */
 import * as XLSX from "xlsx";
 import { parse as csvParse } from "csv-parse/sync";
+import { centavosDePlanilha, normalizarQuantidade } from "@/lib/dinheiro";
 import type { UnidadeMedida } from "@/lib/validators";
 import { normalizeUnidadeMedida, parseDecimalValue } from "@/lib/csv-produtos-import";
 
@@ -246,8 +247,8 @@ export type NormalizedImportRow = {
   codigo: string;
   nome: string;
   categoria: string;
-  precoCusto: number;
-  precoVenda: number;
+  precoCustoCentavos: number;
+  precoVendaCentavos: number;
   unidadeMedida: UnidadeMedida;
   estoqueAtual: number;
   estoqueMinimo: number;
@@ -266,7 +267,7 @@ function parseStatus(raw: string): boolean {
 function parseStock(raw: string): number {
   if (!raw.trim()) return 0;
   const n = parseDecimalValue(raw);
-  return Number.isFinite(n) && n >= 0 ? Math.round(n * 100) / 100 : 0;
+  return Number.isFinite(n) && n >= 0 ? normalizarQuantidade(n) : 0;
 }
 
 export function normalizeRows(
@@ -295,18 +296,15 @@ export function normalizeRows(
     }
 
     const precoVendaRaw = getValue("precoVenda");
-    const precoVenda = parseDecimalValue(precoVendaRaw);
-    if (!Number.isFinite(precoVenda) || precoVenda < 0) {
+    const precoVendaCentavos = centavosDePlanilha(precoVendaRaw);
+    if (Number.isNaN(precoVendaCentavos)) {
       errors.push({ line, status: "erro", message: `Preco de venda invalido: "${precoVendaRaw}" para "${nome}".` });
       continue;
     }
 
     const precoCustoRaw = getValue("precoCusto");
-    let precoCusto = 0;
-    if (precoCustoRaw) {
-      const parsed = parseDecimalValue(precoCustoRaw);
-      precoCusto = Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
-    }
+    // Custo ilegível entra como zero, como antes: não impede o cadastro.
+    const precoCustoCentavos = centavosDePlanilha(precoCustoRaw) || 0;
 
     const unRaw = getValue("unidadeMedida") || "UN";
     const unidadeMedida = normalizeUnidadeMedida(unRaw) ?? "UN";
@@ -325,8 +323,8 @@ export function normalizeRows(
       codigo,
       nome: nome.slice(0, 500),
       categoria: categoria.slice(0, 80),
-      precoCusto: Math.round(precoCusto * 100) / 100,
-      precoVenda: Math.round(precoVenda * 100) / 100,
+      precoCustoCentavos,
+      precoVendaCentavos,
       unidadeMedida,
       estoqueAtual,
       estoqueMinimo,

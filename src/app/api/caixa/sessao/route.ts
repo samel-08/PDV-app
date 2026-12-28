@@ -1,16 +1,13 @@
 import { tenantRoute } from "@/lib/tenant-route";
 import { CARGOS } from "@/lib/tenant-context";
 import { NextResponse } from "next/server";
+import { emReais, reais } from "@/lib/dinheiro";
 import { prisma } from "@/lib/db";
 import {
   calcularSaldoSessao,
   getCaixaAberto,
   totaisMovimentacao,
 } from "@/lib/caixa-service";
-
-function roundMoney(v: number) {
-  return Math.round(v * 100) / 100;
-}
 
 export async function GET(req: Request) {
   return tenantRoute(req, CARGOS, async () => {
@@ -22,8 +19,8 @@ export async function GET(req: Request) {
         select: {
           id: true,
           fechadoEm: true,
-          saldoFinalEsperado: true,
-          saldoFinalInformado: true,
+          saldoFinalEsperadoCentavos: true,
+          saldoFinalInformadoCentavos: true,
         },
       });
 
@@ -36,15 +33,15 @@ export async function GET(req: Request) {
       }
 
       const saldoBase =
-        ultimoFechado.saldoFinalInformado ??
-        ultimoFechado.saldoFinalEsperado ??
+        ultimoFechado.saldoFinalInformadoCentavos ??
+        ultimoFechado.saldoFinalEsperadoCentavos ??
         (await calcularSaldoSessao(ultimoFechado.id));
 
       return NextResponse.json({
         aberto: false,
         sessao: null,
         sugestaoAbertura: {
-          saldo: roundMoney(saldoBase),
+          saldo: reais(saldoBase),
           fechadoEm: ultimoFechado.fechadoEm,
         },
       });
@@ -55,10 +52,10 @@ export async function GET(req: Request) {
       aberto: true,
       sugestaoAbertura: null,
       sessao: {
-        ...sessao,
-        saldo: roundMoney(saldo),
-        totalEntradas: roundMoney(entradas),
-        totalSaidas: roundMoney(saidas),
+        ...emReais(sessao),
+        saldo: reais(saldo),
+        totalEntradas: reais(entradas),
+        totalSaidas: reais(saidas),
       },
     });
   });

@@ -2,6 +2,7 @@ import { AccessError } from "@/lib/tenant-context";
 import { empresaId } from "@/lib/tenant-context";
 import { tenantRoute, MANAGERS } from "@/lib/tenant-route";
 import { NextResponse } from "next/server";
+import { emReais, gravarCentavos } from "@/lib/dinheiro";
 import { prisma } from "@/lib/db";
 import { produtoUpdateSchema } from "@/lib/validators";
 import { markupFromPrecos } from "@/lib/produto-precos";
@@ -30,20 +31,26 @@ export async function PATCH(req: Request, ctx: Ctx) {
           { status: 404 },
         );
 
-      const custo = parsed.precoCusto ?? cur.precoCusto;
-      const venda = parsed.precoVenda ?? cur.precoVenda;
-      const markupPercent = markupFromPrecos(custo, venda);
-
-      const { markupPercent: _m, ...rest } = parsed;
+      const { markupPercent: _m, precoCusto, precoVenda, ...rest } = parsed;
+      const markupPercent = markupFromPrecos(
+        precoCusto ?? cur.precoCustoCentavos,
+        precoVenda ?? cur.precoVendaCentavos,
+      );
       const p = await prisma.produto.update({
         where: { id },
-        data: { empresaId: empresaId(), ...rest, markupPercent },
+        data: {
+          empresaId: empresaId(),
+          ...rest,
+          ...(precoCusto === undefined ? {} : gravarCentavos({ precoCusto })),
+          ...(precoVenda === undefined ? {} : gravarCentavos({ precoVenda })),
+          markupPercent,
+        },
       });
       const full = await prisma.produto.findUnique({
         where: { id: p.id },
         include: { categoria: { select: { id: true, nome: true } } },
       });
-      return NextResponse.json(full);
+      return NextResponse.json(full && emReais(full));
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : "Erro ao atualizar.";
       if (

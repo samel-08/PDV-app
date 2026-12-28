@@ -1,23 +1,22 @@
-/** Compara pagamentos em centavos, sem tolerância de um centavo. */
-export function calcularPagamentos(
-  total: number,
-  pagamentos: { formaPagamento: string; valor: number }[],
-) {
-  const centavos = (valor: number) => Math.round((valor + Number.EPSILON) * 100);
-  const totalCentavos = centavos(total);
-  const pagoCentavos = pagamentos.reduce((soma, p) => soma + centavos(p.valor), 0);
+/** Total, recebido, falta e troco em centavos inteiros, sem tolerância. */
+export type PagamentoCentavos = { formaPagamento: string; valorCentavos: number };
+
+export function calcularPagamentos(totalCentavos: number, pagamentos: PagamentoCentavos[]) {
+  const pagoCentavos = pagamentos.reduce((soma, p) => soma + p.valorCentavos, 0);
   const dinheiroCentavos = pagamentos.reduce(
-    (soma, p) => soma + (p.formaPagamento === "DINHEIRO" ? centavos(p.valor) : 0), 0,
+    (soma, p) => soma + (p.formaPagamento === "DINHEIRO" ? p.valorCentavos : 0),
+    0,
   );
   const excedenteCentavos = Math.max(0, pagoCentavos - totalCentavos);
+  // Só dinheiro gera troco: excedente em Pix ou cartão é recusado.
   const excedenteValido = excedenteCentavos <= dinheiroCentavos;
   return {
-    totalPago: pagoCentavos / 100,
-    valorDinheiro: dinheiroCentavos / 100,
-    restante: Math.max(0, totalCentavos - pagoCentavos) / 100,
-    excedente: excedenteCentavos / 100,
+    pagoCentavos,
+    dinheiroCentavos,
+    restanteCentavos: Math.max(0, totalCentavos - pagoCentavos),
+    excedenteCentavos,
     suficiente: pagoCentavos >= totalCentavos,
     excedenteValido,
-    troco: excedenteValido ? excedenteCentavos / 100 : 0,
+    trocoCentavos: excedenteValido ? excedenteCentavos : 0,
   };
 }

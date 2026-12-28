@@ -36,11 +36,22 @@ import { Modal } from "@/components/modal";
 import { useToast } from "@/contexts/toast-context";
 import type { ConfigBalancaDTO } from "@/lib/balanca-types";
 import {
+  formatarCentavos,
   formatBRL,
   formatDateTime,
   formatQty,
   labelUnidadeMedida,
 } from "@/lib/format";
+import {
+  centavosDeNumero,
+  centavosParaCampo,
+  normalizarQuantidade,
+  quantidadeDoTexto,
+  reais,
+  reaisParaCentavos,
+  subtotalCentavos,
+  valorDoCampo,
+} from "@/lib/dinheiro";
 import { calcularPagamentos } from "@/lib/pagamentos";
 import { openVendaPrint } from "@/lib/print-venda";
 
@@ -58,7 +69,7 @@ type CartLine = {
   produtoId: string;
   codigo: string;
   nome: string;
-  precoVenda: number;
+  precoVendaCentavos: number;
   unidadeMedida: string;
   quantidade: number;
 };
@@ -81,7 +92,7 @@ type VendaFull = {
 };
 
 type Forma = "DINHEIRO" | "PIX" | "CREDITO" | "DEBITO" | "OUTROS";
-type PagamentoLine = { formaPagamento: Forma; valor: number };
+type PagamentoLine = { formaPagamento: Forma; valorCentavos: number };
 type SearchFlash = "ok" | "err" | null;
 type CodigoScanResult = {
   tipo: "produto" | "balanca";
@@ -107,23 +118,6 @@ function labelPagamento(p: string) {
   if (p === "MULTIPLO") return "Múltiplo";
   if (p === "CARTAO") return "Cartão (legado)";
   return p;
-}
-
-function parseQtyInput(raw: string): number {
-  const n = Number(String(raw).replace(/\./g, "").replace(",", "."));
-  return Number.isFinite(n) ? n : NaN;
-}
-
-function formatValorInput(v: number) {
-  return v.toLocaleString("pt-BR", {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  });
-}
-
-function parseBR(raw: string): number {
-  const n = Number(String(raw).replace(/\./g, "").replace(",", "."));
-  return Number.isFinite(n) ? n : 0;
 }
 
 const MANUAL_QTY_MIN = 0.1;
@@ -257,7 +251,7 @@ const CartRow = memo(function CartRow({
   onSetQty: (id: string, raw: string) => void;
   onRemove: (id: string) => void;
 }) {
-  const subtotal = line.precoVenda * line.quantidade;
+  const subtotal = subtotalCentavos(line.precoVendaCentavos, line.quantidade);
   return (
     <tr className="border-b border-zinc-100 dark:border-zinc-800/80">
       <td className="py-2.5 pr-2 align-middle">
@@ -294,10 +288,10 @@ const CartRow = memo(function CartRow({
         </div>
       </td>
       <td className="hidden py-2.5 text-right align-middle tabular-nums text-sm text-zinc-700 dark:text-zinc-300 sm:table-cell">
-        {formatBRL(line.precoVenda)}
+        {formatarCentavos(line.precoVendaCentavos)}
       </td>
       <td className="py-2.5 text-right align-middle text-sm font-bold tabular-nums text-emerald-800 dark:text-emerald-200">
-        {formatBRL(subtotal)}
+        {formatarCentavos(subtotal)}
       </td>
       <td className="py-2.5 pl-1 text-right align-middle">
         <button
@@ -479,16 +473,14 @@ export default function PdvPage() {
 
   const total = useMemo(
     () =>
-      Math.round(
-        cart.reduce(
-          (a, l) => a + Math.round(l.precoVenda * l.quantidade * 100) / 100,
-          0,
-        ) * 100,
-      ) / 100,
+      cart.reduce(
+        (a, l) => a + subtotalCentavos(l.precoVendaCentavos, l.quantidade),
+        0,
+      ),
     [cart],
   );
 
-  const { totalPago, restante, excedenteValido, troco, suficiente } = useMemo(
+  const { pagoCentavos, restanteCentavos, excedenteValido, trocoCentavos, suficiente } = useMemo(
     () => calcularPagamentos(total, pagamentos),
     [total, pagamentos],
   );
@@ -508,7 +500,7 @@ export default function PdvPage() {
 
   function addToCartQty(p: Produto, qty: number, showToast = true) {
     if (!Number.isFinite(qty) || qty < 0.0005) return;
-    const qRounded = Math.round(qty * 1000) / 1000;
+    const qRounded = normalizarQuantidade(qty);
     setCart((prev) => {
       const idx = prev.findIndex((x) => x.produtoId === p.id);
       if (idx === -1) {
@@ -518,7 +510,7 @@ export default function PdvPage() {
             produtoId: p.id,
             codigo: p.codigo,
             nome: p.nome,
-            precoVenda: p.precoVenda,
+            precoVendaCentavos: centavosDeNumero(p.precoVenda),
             unidadeMedida: p.unidadeMedida ?? "UN",
             quantidade: qRounded,
           },
@@ -527,7 +519,7 @@ export default function PdvPage() {
       const copy = [...prev];
       copy[idx] = {
         ...copy[idx],
-        quantidade: Math.round((copy[idx].quantidade + qRounded) * 1000) / 1000,
+        quantidade: normalizarQuantidade(copy[idx].quantidade + qRounded),
       };
       return copy;
     });
@@ -543,9 +535,9 @@ export default function PdvPage() {
   }
 
   function setQty(produtoId: string, raw: string) {
-    const qn = parseQtyInput(raw);
+    const qn = quantidadeDoTexto(raw);
     if (!Number.isFinite(qn)) return;
-    const clamped = Math.max(MANUAL_QTY_MIN, Math.round(qn * 1000) / 1000);
+    const clamped = Math.max(MANUAL_QTY_MIN, normalizarQuantidade(qn));
     setCart((prev) =>
       prev.map((l) =>
         l.produtoId === produtoId ? { ...l, quantidade: clamped } : l,
@@ -561,7 +553,7 @@ export default function PdvPage() {
           const step = manualStepForLine();
           const minQty = manualMinQtyForLine();
           const currentQty = Math.max(minQty, l.quantidade);
-          const next = Math.round((currentQty + deltaDir * step) * 1000) / 1000;
+          const next = normalizarQuantidade(currentQty + deltaDir * step);
           return { ...l, quantidade: Math.max(minQty, next) };
         })
         .filter((l) => l.quantidade > 0),
@@ -574,20 +566,20 @@ export default function PdvPage() {
 
   // Payment helpers
   function addPagamento() {
-    const valor = parseBR(addValor);
-    if (valor <= 0) {
+    const valorCentavos = reaisParaCentavos(addValor);
+    if (!(valorCentavos > 0)) {
       toast.push("error", "Informe um valor válido.");
       return;
     }
-    setPagamentos((prev) => [...prev, { formaPagamento: addForma, valor }]);
+    setPagamentos((prev) => [...prev, { formaPagamento: addForma, valorCentavos }]);
     setAddValor("");
   }
 
   function addPagamentoRestante(forma: Forma) {
-    if (restante <= 0) return;
+    if (restanteCentavos <= 0) return;
     setPagamentos((prev) => [
       ...prev,
-      { formaPagamento: forma, valor: restante },
+      { formaPagamento: forma, valorCentavos: restanteCentavos },
     ]);
     setAddValor("");
   }
@@ -605,7 +597,10 @@ export default function PdvPage() {
           produtoId: l.produtoId,
           quantidade: l.quantidade,
         })),
-        pagamentos,
+        pagamentos: pagamentos.map((p) => ({
+          formaPagamento: p.formaPagamento,
+          valor: reais(p.valorCentavos),
+        })),
       });
       if (finalizationBody.current !== currentBody) {
         finalizationKey.current = null;
@@ -618,13 +613,7 @@ export default function PdvPage() {
           "Content-Type": "application/json",
           "Idempotency-Key": finalizationKey.current,
         },
-        body: JSON.stringify({
-          itens: cart.map((l) => ({
-            produtoId: l.produtoId,
-            quantidade: l.quantidade,
-          })),
-          pagamentos,
-        }),
+        body: currentBody,
       });
       const j = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(j.error ?? "Erro ao finalizar venda");
@@ -656,7 +645,7 @@ export default function PdvPage() {
       const r = await fetch("/api/caixa/abrir", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ valorInicial: parseBR(valorInicialCaixa) }),
+        body: JSON.stringify({ valorInicial: valorDoCampo(valorInicialCaixa) }),
       });
       const j = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(j.error ?? "Erro ao abrir caixa");
@@ -675,10 +664,8 @@ export default function PdvPage() {
   const fecharCaixa = useMutation({
     mutationFn: async () => {
       const body: Record<string, unknown> = {};
-      const si = parseBR(saldoInformadoCaixa);
-      if (saldoInformadoCaixa.trim() && Number.isFinite(si)) {
-        body.saldoInformado = si;
-      }
+      if (saldoInformadoCaixa.trim())
+        body.saldoInformado = valorDoCampo(saldoInformadoCaixa);
       const r = await fetch("/api/caixa/fechar", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -788,7 +775,7 @@ export default function PdvPage() {
 
   function openCaixaAbertura() {
     setValorInicialCaixa(
-      formatValorInput(caixa.data?.sugestaoAbertura?.saldo ?? 0),
+      centavosParaCampo(centavosDeNumero(caixa.data?.sugestaoAbertura?.saldo ?? 0)),
     );
     setAbrirCaixaOpen(true);
   }
@@ -1013,7 +1000,7 @@ export default function PdvPage() {
                 Total da venda
               </span>
               <span className="text-3xl font-extrabold tabular-nums tracking-tight text-emerald-800 dark:text-emerald-100">
-                {formatBRL(total)}
+                {formatarCentavos(total)}
               </span>
             </div>
             <button
@@ -1101,7 +1088,7 @@ export default function PdvPage() {
               </span>
             </div>
             <span className="text-3xl font-black tabular-nums tracking-tight text-emerald-800 dark:text-emerald-100 sm:text-5xl [@media(max-height:820px)]:text-4xl">
-              {formatBRL(total)}
+              {formatarCentavos(total)}
             </span>
           </div>
 
@@ -1122,7 +1109,7 @@ export default function PdvPage() {
                     </span>
                     <div className="flex items-center gap-3">
                       <span className="font-bold tabular-nums">
-                        {formatBRL(p.valor)}
+                        {formatarCentavos(p.valorCentavos)}
                       </span>
                       <button
                         type="button"
@@ -1143,25 +1130,25 @@ export default function PdvPage() {
           <div className="grid gap-3 lg:grid-cols-3 [@media(max-height:820px)]:gap-2">
             <CheckoutMetricCard
               label="Pago"
-              value={formatBRL(totalPago)}
+              value={formatarCentavos(pagoCentavos)}
               icon={<Wallet className="h-7 w-7" />}
             />
             <CheckoutMetricCard
               label="Falta"
-              value={formatBRL(restante)}
+              value={formatarCentavos(restanteCentavos)}
               icon={<AlertCircle className="h-7 w-7" />}
-              tone={restante > 0 ? "warning" : "success"}
+              tone={restanteCentavos > 0 ? "warning" : "success"}
             />
             <CheckoutMetricCard
               label="Troco"
-              value={formatBRL(troco)}
+              value={formatarCentavos(trocoCentavos)}
               icon={<Repeat2 className="h-7 w-7" />}
               tone="success"
             />
           </div>
 
           {/* Add payment */}
-          {restante > 0 || pagamentos.length === 0 ? (
+          {restanteCentavos > 0 || pagamentos.length === 0 ? (
             <div className="space-y-3 [@media(max-height:820px)]:space-y-2">
               <div className="flex items-center gap-3 text-lg font-extrabold sm:text-xl [@media(max-height:820px)]:text-base">
                 <PlusCircle className="h-7 w-7 text-emerald-600 dark:text-emerald-300 [@media(max-height:820px)]:h-5 [@media(max-height:820px)]:w-5" />
@@ -1209,7 +1196,7 @@ export default function PdvPage() {
               </div>
 
               {/* Quick buttons */}
-              {restante > 0 && (
+              {restanteCentavos > 0 && (
                 <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4 [@media(max-height:820px)]:gap-2">
                   <QuickPaymentCard
                     label="Dinheiro"
@@ -1217,14 +1204,14 @@ export default function PdvPage() {
                       <Banknote className="h-14 w-14 text-emerald-600 dark:text-emerald-300 [@media(max-height:820px)]:h-8 [@media(max-height:820px)]:w-8" />
                     }
                     colorClass="border-emerald-500/80 shadow-emerald-950/50 hover:border-emerald-400"
-                    disabled={restante <= 0}
+                    disabled={restanteCentavos <= 0}
                     onClick={() => addPagamentoRestante("DINHEIRO")}
                   />
                   <QuickPaymentCard
                     label="Pix"
                     icon={<PixMark />}
                     colorClass="border-cyan-500/80 shadow-cyan-950/50 hover:border-cyan-400"
-                    disabled={restante <= 0}
+                    disabled={restanteCentavos <= 0}
                     onClick={() => addPagamentoRestante("PIX")}
                   />
                   <QuickPaymentCard
@@ -1233,7 +1220,7 @@ export default function PdvPage() {
                       <CreditCard className="h-14 w-14 text-sky-600 dark:text-sky-300 [@media(max-height:820px)]:h-8 [@media(max-height:820px)]:w-8" />
                     }
                     colorClass="border-sky-500/80 shadow-sky-950/50 hover:border-sky-400"
-                    disabled={restante <= 0}
+                    disabled={restanteCentavos <= 0}
                     onClick={() => addPagamentoRestante("DEBITO")}
                   />
                   <QuickPaymentCard
@@ -1242,7 +1229,7 @@ export default function PdvPage() {
                       <CreditCard className="h-14 w-14 text-violet-600 dark:text-violet-300 [@media(max-height:820px)]:h-8 [@media(max-height:820px)]:w-8" />
                     }
                     colorClass="border-violet-500/80 shadow-violet-950/50 hover:border-violet-400"
-                    disabled={restante <= 0}
+                    disabled={restanteCentavos <= 0}
                     onClick={() => addPagamentoRestante("CREDITO")}
                   />
                 </div>

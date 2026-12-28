@@ -22,13 +22,13 @@ test("CSV para Excel: separador ;, vírgula decimal, BOM e fórmulas neutralizad
       numero: 7,
       createdAt: new Date("2027-01-10T15:30:00Z"),
       status: "CONCLUIDA",
-      total: 10.5,
+      totalCentavos: 1_050,
       formaPagamento: "MULTIPLO",
-      valorRecebido: 20,
-      troco: 9.5,
+      valorRecebidoCentavos: 2_000,
+      trocoCentavos: 950,
       pagamentos: [
-        { formaPagamento: "DINHEIRO", valor: 5.5 },
-        { formaPagamento: "PIX", valor: 5 },
+        { formaPagamento: "DINHEIRO", valorCentavos: 550 },
+        { formaPagamento: "PIX", valorCentavos: 500 },
       ],
     },
   ]);

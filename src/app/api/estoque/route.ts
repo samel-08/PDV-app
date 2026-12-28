@@ -3,7 +3,9 @@ import { empresaId } from "@/lib/tenant-context";
 import { tenantRoute, MANAGERS } from "@/lib/tenant-route";
 import { NextResponse } from "next/server";
 import type { Prisma } from "@prisma/client";
+import { movimentarSaldo, travarProduto } from "@/lib/estoque-service";
 import { prisma } from "@/lib/db";
+import { transacaoOperacional } from "@/lib/transacao";
 import { ajusteEstoqueSchema } from "@/lib/validators";
 import { contemTexto } from "@/lib/db-provedor";
 
@@ -13,7 +15,8 @@ export async function POST(req: Request) {
       const body = ajusteEstoqueSchema.parse(await req.json());
       const { produtoId, tipo, quantidade, motivo } = body;
 
-      const novoEstoque = await prisma.$transaction(async (tx) => {
+      const novoEstoque = await transacaoOperacional(async (tx) => {
+        await travarProduto(tx, produtoId);
         const produto = await tx.produto.findUnique({
           where: { id: produtoId },
         });
@@ -21,20 +24,16 @@ export async function POST(req: Request) {
         const config = await tx.configSistema.findUniqueOrThrow({
           where: { empresaId: empresaId() },
         });
-        const target =
+        const target = await movimentarSaldo(
+          tx,
+          produto,
           tipo === "AJUSTE"
-            ? quantidade
-            : Math.round(
-                (produto.estoqueAtual +
-                  (tipo === "ENTRADA" ? quantidade : -quantidade)) *
-                  1000,
-              ) / 1000;
-        if (!config.permitirEstoqueNegativo && target < 0)
-          throw new AccessError("Estoque insuficiente.", 409);
-        await tx.produto.update({
-          where: { id: produtoId },
-          data: { estoqueAtual: target },
-        });
+            ? quantidade - produto.estoqueAtual
+            : tipo === "ENTRADA"
+              ? quantidade
+              : -quantidade,
+          config.permitirEstoqueNegativo,
+        );
         await tx.movimentacaoEstoque.create({
           data: { empresaId: empresaId(), produtoId, tipo, quantidade, motivo },
         });
