@@ -3,4 +3,4 @@
  * Gravada em _PdvSchema pelos instaladores (scripts/db) e conferida pelo
  * readiness check (/api/health/ready).
  */
-export const SCHEMA_VERSION = 5;
+export const SCHEMA_VERSION = 6;

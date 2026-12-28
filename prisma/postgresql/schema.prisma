@@ -28,8 +28,10 @@ model Produto {
   id         String       @id @default(cuid())
   codigo     String
   nome       String
-  precoCusto Float
-  precoVenda Float
+  precoCusto Float /// LEGADO (reais): cópia para rollback; leia precoCustoCentavos.
+  precoCustoCentavos Int @default(0)
+  precoVenda Float /// LEGADO (reais): cópia para rollback; leia precoVendaCentavos.
+  precoVendaCentavos Int @default(0)
   /// Markup sobre custo em % (ex.: 30 = 30%). Recalculado ao salvar com base nos preços.
   markupPercent Float     @default(0)
   /// KG | UN | CX | G
@@ -107,10 +109,14 @@ model CaixaSessao {
   id            String              @id @default(cuid())
   abertoEm      DateTime            @default(now())
   fechadoEm     DateTime?
-  valorInicial  Float
-  saldoFinalEsperado  Float?
-  saldoFinalInformado Float?
-  diferenca           Float?
+  valorInicial  Float /// LEGADO (reais): cópia para rollback; leia valorInicialCentavos.
+  valorInicialCentavos Int @default(0)
+  saldoFinalEsperado  Float? /// LEGADO (reais): cópia para rollback; leia saldoFinalEsperadoCentavos.
+  saldoFinalEsperadoCentavos Int?
+  saldoFinalInformado Float? /// LEGADO (reais): cópia para rollback; leia saldoFinalInformadoCentavos.
+  saldoFinalInformadoCentavos Int?
+  diferenca           Float? /// LEGADO (reais): cópia para rollback; leia diferencaCentavos.
+  diferencaCentavos Int?
   status        String              @default("ABERTO") // ABERTO | FECHADO
   vendas        Venda[]
   movimentacoes MovimentacaoCaixa[]
@@ -127,10 +133,13 @@ model Venda {
   chaveIdempotencia String?
   requisicaoHash String?
   numero         Int
-  total          Float
+  total          Float /// LEGADO (reais): cópia para rollback; leia totalCentavos.
+  totalCentavos Int @default(0)
   formaPagamento String   // DINHEIRO | PIX | CREDITO | DEBITO | MULTIPLO
-  valorRecebido  Float
-  troco          Float
+  valorRecebido  Float /// LEGADO (reais): cópia para rollback; leia valorRecebidoCentavos.
+  valorRecebidoCentavos Int @default(0)
+  troco          Float /// LEGADO (reais): cópia para rollback; leia trocoCentavos.
+  trocoCentavos Int @default(0)
   status         String   @default("CONCLUIDA") // CONCLUIDA | CANCELADA
   createdAt      DateTime @default(now())
 
@@ -156,9 +165,12 @@ model ItensVenda {
   empresa Empresa @relation(fields: [empresaId], references: [id], onDelete: Restrict)
   id                 String  @id @default(cuid())
   quantidade         Float
-  precoUnitario      Float
-  precoCustoSnapshot Float
-  subtotal           Float
+  precoUnitario      Float /// LEGADO (reais): cópia para rollback; leia precoUnitarioCentavos.
+  precoUnitarioCentavos Int @default(0)
+  precoCustoSnapshot Float /// LEGADO (reais): cópia para rollback; leia precoCustoSnapshotCentavos.
+  precoCustoSnapshotCentavos Int @default(0)
+  subtotal           Float /// LEGADO (reais): cópia para rollback; leia subtotalCentavos.
+  subtotalCentavos Int @default(0)
 
   vendaId String
   venda   Venda   @relation(fields: [empresaId, vendaId], references: [empresaId, id], onDelete: Cascade)
@@ -178,7 +190,8 @@ model PagamentoVenda {
   empresa Empresa @relation(fields: [empresaId], references: [id], onDelete: Restrict)
   id             String   @id @default(cuid())
   formaPagamento String   // DINHEIRO | PIX | CREDITO | DEBITO | OUTROS
-  valor          Float
+  valor          Float /// LEGADO (reais): cópia para rollback; leia valorCentavos.
+  valorCentavos Int @default(0)
   createdAt      DateTime @default(now())
 
   vendaId String
@@ -197,7 +210,8 @@ model MovimentacaoCaixa {
   empresa Empresa @relation(fields: [empresaId], references: [id], onDelete: Restrict)
   id                String   @id @default(cuid())
   tipo              String
-  valor             Float
+  valor             Float /// LEGADO (reais): cópia para rollback; leia valorCentavos.
+  valorCentavos Int @default(0)
   descricao         String?
   referenciaVendaId String?
   referenciaVenda Venda? @relation(fields: [empresaId, referenciaVendaId], references: [empresaId, id], onDelete: Restrict)
@@ -525,13 +539,32 @@ model NotificacaoEmpresa {
   criadaEm        DateTime  @default(now())
   lidaEm          DateTime?
   lidaPor         String?
-  /// Fila de e-mail: nulo = ainda não enviado.
+  envios          EnvioNotificacao[]
+  /// Preenchido quando todos os destinatários receberam.
   emailEnviadoEm  DateTime?
   emailTentativas Int       @default(0)
 
   @@unique([empresaId, chave])
   @@index([empresaId, lidaEm])
   @@index([emailEnviadoEm])
+}
+
+/// Entrega de um aviso a um destinatário: quem já recebeu nunca recebe de novo.
+model EnvioNotificacao {
+  id            String             @id @default(cuid())
+  notificacaoId String
+  notificacao   NotificacaoEmpresa @relation(fields: [notificacaoId], references: [id], onDelete: Cascade)
+  /// E-mail normalizado (minúsculas).
+  destinatario  String
+  tentativas    Int                @default(0)
+  /// Reserva de quem está enviando; vencida, outra execução pode assumir.
+  reservadoAte  DateTime?
+  enviadoEm     DateTime?
+  /// Categoria do último erro, sem conteúdo da mensagem.
+  ultimoErro    String?
+  criadoEm      DateTime           @default(now())
+
+  @@unique([notificacaoId, destinatario])
 }
 
 /// Regras da plataforma editáveis pelo Super Admin (registro único id = "global").

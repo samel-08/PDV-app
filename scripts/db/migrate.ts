@@ -21,40 +21,75 @@ const digest = (value: string) =>
   createHash("sha256").update(value.replace(/\r\n/g, "\n")).digest("hex");
 type Db = Prisma.TransactionClient;
 import { SCHEMA_VERSION } from "../../src/lib/versao-schema";
+import {
+  CentavosBloqueados,
+  migrarComReconciliacao,
+  type RelatorioCentavos,
+} from "./centavos";
+import { dividirSql } from "./sql";
 /** Versão atual do schema operacional gravada em _PdvSchema. */
 export { SCHEMA_VERSION };
 /**
  * Manifestos exatos das versões publicadas. Só um banco com um destes
  * marcadores recebe a atualização incremental; qualquer outro é recusado.
  */
-const KNOWN_CHECKSUMS: Record<number, string> = {
+export const KNOWN_CHECKSUMS: Record<number, string> = {
   // commit 81260f8
   2: "23675e4e81c8861b00701e4c6f515f760d1318da5a671a2950bb528242c515b7",
   // commit b4df9a7
   3: "53e33debe9668bc6f248150d179ca3132e2dcc16d2f99de2995031b80cf96776",
   // commit 80c666b
   4: "14485f459180e3d5bb850c3a7a9daceb8f27f28295abd4dcf32a9d64be0f8499",
+  // commit 4ea2b58
+  5: "8d6bf52aa1e5476dd87728c0a491ef0c122ef13a5675b186904950a5a8be5a56",
 };
 /** Incrementos por versão de origem; aplicados em ordem até a versão atual. */
 const INCREMENTS: { from: number; file: string }[] = [
   { from: 2, file: "004_admin.sql" },
   { from: 3, file: "005_pagamentos_usuarios.sql" },
   { from: 4, file: "006_seguranca_notificacoes.sql" },
+  { from: 5, file: "007_centavos.sql" },
+  { from: 5, file: "008_envios.sql" },
 ];
-const AFTER_V2 = INCREMENTS.map((step) => step.file);
+/** Executado entre as conferências de scripts/db/centavos.ts. */
+const CENTAVOS = "007_centavos.sql";
+
+export type OpcoesPreparo = {
+  /** Prossegue mesmo com divergências anteriores à v6, já revisadas pelo operador. */
+  aceitarDivergencias?: boolean;
+};
 async function sql(name: string) {
   return readFile(join(folder, name), "utf8");
 }
 async function execute(db: Db, source: string) {
-  for (const statement of source
-    .replace(/^\s*--.*$/gm, "")
-    .split(";")
-    .map((s) => s.trim())
-    .filter(Boolean)) {
+  for (const statement of dividirSql(source)) {
     if (!/^PRAGMA\b/i.test(statement)) await db.$executeRawUnsafe(statement);
   }
 }
-async function checksum() {
+/** Aplica os incrementos posteriores à versão instalada, com os centavos conferidos. */
+async function aplicarIncrementos(tx: Db, instalada: number, opcoes: OpcoesPreparo) {
+  let relatorio: RelatorioCentavos | null = null;
+  for (const step of INCREMENTS.filter((s) => s.from >= instalada)) {
+    const aplicar = async () => execute(tx, await sql(step.file));
+    if (step.file === CENTAVOS)
+      relatorio = await migrarComReconciliacao(
+        (texto) => tx.$queryRawUnsafe(texto),
+        "sqlite",
+        aplicar,
+        opcoes.aceitarDivergencias,
+      );
+    else await aplicar();
+  }
+  return relatorio;
+}
+/** Mantém o relatório quando a base precisa de revisão; o resto vira erro comum. */
+function falhaRevertida(error: unknown, backup: string | null) {
+  const mensagem = `A atualização foi revertida. Backup: ${backup ?? "origem vazia"}. ${error instanceof Error ? error.message : "Falha"}`;
+  return error instanceof CentavosBloqueados
+    ? new CentavosBloqueados(mensagem, error.relatorio)
+    : new Error(mensagem);
+}
+export async function checksum() {
   const files = JSON.parse(
     await readFile(join(folder, "manifest.json"), "utf8"),
   ) as { schema: string; files: Record<string, string> };
@@ -91,7 +126,7 @@ async function snapshot(db: Db) {
   return rows;
 }
 
-async function backupFile(db: PrismaClient, prefix: string) {
+export async function backupFile(db: PrismaClient, prefix: string) {
   const info = await db.$queryRawUnsafe<{ name: string; file: string }[]>(
     "PRAGMA database_list",
   );
@@ -116,6 +151,7 @@ async function assertForeignKeys(tx: Db) {
 export async function prepareDatabase(
   db: PrismaClient,
   owner?: { id: string; nome?: string },
+  opcoes: OpcoesPreparo = {},
 ) {
   const hash = await checksum();
   await db.$executeRawUnsafe("PRAGMA foreign_keys = ON");
@@ -128,7 +164,7 @@ export async function prepareDatabase(
     >("SELECT versao, checksum FROM _PdvSchema WHERE id = 1");
     const installed = Number(version[0]?.versao);
     if (installed === SCHEMA_VERSION && version[0]?.checksum === hash)
-      return { mode: "current" as const, backup: null };
+      return { mode: "current" as const, backup: null, centavos: null };
     if (
       !KNOWN_CHECKSUMS[installed] ||
       version[0]?.checksum !== KNOWN_CHECKSUMS[installed]
@@ -136,11 +172,11 @@ export async function prepareDatabase(
       throw new Error("Versão do banco não corresponde a esta aplicação.");
     // Atualização incremental: backup consistente antes, tudo numa transação.
     const backup = await backupFile(db, `antes-v${SCHEMA_VERSION}`);
+    let centavos: RelatorioCentavos | null = null;
     try {
       await db.$transaction(
         async (tx) => {
-          for (const step of INCREMENTS.filter((s) => s.from >= installed))
-            await execute(tx, await sql(step.file));
+          centavos = await aplicarIncrementos(tx, installed, opcoes);
           await assertForeignKeys(tx);
           await tx.$executeRawUnsafe(
             "UPDATE _PdvSchema SET versao = ?, checksum = ? WHERE id = 1",
@@ -148,17 +184,16 @@ export async function prepareDatabase(
             hash,
           );
         },
-        { timeout: 60000 },
+        { timeout: 10 * 60_000 },
       );
     } catch (error) {
-      throw new Error(
-        `A atualização foi revertida. Backup: ${backup}. ${error instanceof Error ? error.message : "Falha"}`,
-      );
+      throw falhaRevertida(error, backup);
     }
-    return { mode: "upgraded" as const, backup };
+    return { mode: "upgraded" as const, backup, centavos: centavos as RelatorioCentavos | null };
   }
   const fresh = existing.length === 0;
   let backup: string | null = null;
+  let centavos: RelatorioCentavos | null = null;
   const before = fresh ? [] : await snapshot(db);
   if (!fresh) {
     if (!owner?.id.trim())
@@ -216,7 +251,7 @@ export async function prepareDatabase(
               },
             });
         }
-        for (const name of AFTER_V2) await execute(tx, await sql(name));
+        centavos = await aplicarIncrementos(tx, 2, opcoes);
         await assertForeignKeys(tx);
         await tx.$executeRawUnsafe(
           "CREATE TABLE _PdvSchema (id INTEGER PRIMARY KEY, versao INTEGER NOT NULL, checksum TEXT NOT NULL)",
@@ -227,14 +262,16 @@ export async function prepareDatabase(
           hash,
         );
       },
-      { timeout: 60000 },
+      { timeout: 10 * 60_000 },
     );
   } catch (error) {
-    throw new Error(
-      `A atualização foi revertida. Backup: ${backup ?? "origem vazia"}. ${error instanceof Error ? error.message : "Falha"}`,
-    );
+    throw falhaRevertida(error, backup);
   } finally {
     await db.$executeRawUnsafe("PRAGMA foreign_keys = ON");
   }
-  return { mode: fresh ? ("fresh" as const) : ("migrated" as const), backup };
+  return {
+    mode: fresh ? ("fresh" as const) : ("migrated" as const),
+    backup,
+    centavos: centavos as RelatorioCentavos | null,
+  };
 }

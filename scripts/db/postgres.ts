@@ -16,7 +16,9 @@ import type { PrismaClient } from "@prisma/client";
 import { readFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { join, resolve } from "node:path";
-import { SCHEMA_VERSION } from "./migrate";
+import { migrarComReconciliacao, type RelatorioCentavos } from "./centavos";
+import { SCHEMA_VERSION, type OpcoesPreparo } from "./migrate";
+import { dividirSql } from "./sql";
 
 const pasta = resolve("prisma/postgresql");
 const lf = (texto: string) => texto.replace(/\r\n/g, "\n");
@@ -34,12 +36,19 @@ export type ResultadoPostgres = {
   schema: string;
   /** Versão anterior, quando houve atualização. */
   de?: number;
+  /** Conferência dos centavos, quando a atualização passou pela v6. */
+  centavos?: RelatorioCentavos;
 };
 
+/** Executado entre as conferências de scripts/db/centavos.ts. */
+const CENTAVOS = "0003_v6.sql";
+
 /** Marcadores (checksum do manifesto) das versões PostgreSQL publicadas. */
-const CHECKSUMS_CONHECIDOS: Record<number, string> = {
+export const CHECKSUMS_CONHECIDOS: Record<number, string> = {
   // commit 80c666b
   4: "71520ceaf5822ee1b76be3ee55c225019d91c0064ad76f2e88cc4ae6d0057741",
+  // commit 4ea2b58
+  5: "e5a072b496c4b7a2f060e82423ec4e986fb8f235249260f077d7d7e2a03380e6",
 };
 
 /** Schema alvo indicado em ?schema= (padrão public), validado como identificador. */
@@ -50,14 +59,7 @@ export function schemaDaUrl(url: string): string {
   return schema;
 }
 
-/** Divide o DDL gerado pelo Prisma em instruções (não há ; em literais). */
-export function instrucoesSql(texto: string): string[] {
-  return lf(texto)
-    .replace(/^\s*--.*$/gm, "")
-    .split(/;\s*(?:\n|$)/)
-    .map((s) => s.trim())
-    .filter(Boolean);
-}
+export const instrucoesSql = dividirSql;
 
 export async function manifestoPostgres() {
   const manifesto = JSON.parse(
@@ -92,6 +94,7 @@ export async function manifestoPostgres() {
 export async function preparePostgres(
   db: PrismaClient,
   url = process.env.DATABASE_URL ?? "",
+  opcoes: OpcoesPreparo = {},
 ): Promise<ResultadoPostgres> {
   const schema = schemaDaUrl(url);
   const { arquivos, checksum } = await manifestoPostgres();
@@ -123,15 +126,30 @@ export async function preparePostgres(
           CHECKSUMS_CONHECIDOS[marca.versao] === marca.checksum
         ) {
           await tx.$executeRawUnsafe(`SET LOCAL search_path TO "${schema}"`);
-          for (const { texto } of arquivos.filter((a) => a.versao > marca.versao))
-            for (const instrucao of instrucoesSql(texto))
-              await tx.$executeRawUnsafe(instrucao);
+          let centavos: RelatorioCentavos | undefined;
+          for (const { arquivo, texto } of arquivos.filter((a) => a.versao > marca.versao)) {
+            const aplicar = async () => {
+              for (const instrucao of instrucoesSql(texto)) await tx.$executeRawUnsafe(instrucao);
+            };
+            if (arquivo === CENTAVOS) {
+              // Sem gravações da versão anterior entre as duas conferências.
+              await tx.$executeRawUnsafe(
+                `LOCK TABLE "Produto", "CaixaSessao", "Venda", "ItensVenda", "PagamentoVenda", "MovimentacaoCaixa" IN SHARE ROW EXCLUSIVE MODE`,
+              );
+              centavos = await migrarComReconciliacao(
+                (sql) => tx.$queryRawUnsafe(sql),
+                "postgresql",
+                aplicar,
+                opcoes.aceitarDivergencias,
+              );
+            } else await aplicar();
+          }
           await tx.$executeRawUnsafe(
             `UPDATE "_PdvSchema" SET "versao" = $1, "checksum" = $2 WHERE "id" = 1`,
             SCHEMA_VERSION,
             checksum,
           );
-          return { mode: "upgraded" as const, schema, de: marca.versao };
+          return { mode: "upgraded" as const, schema, de: marca.versao, ...(centavos ? { centavos } : {}) };
         }
         throw new Error(
           `Banco PostgreSQL com marcador v${marca?.versao ?? "?"} diferente do manifesto atual. Nada foi alterado.`,
@@ -155,7 +173,7 @@ export async function preparePostgres(
       );
       return { mode: "fresh" as const, schema };
     },
-    { maxWait: 10_000, timeout: 120_000 },
+    { maxWait: 10_000, timeout: 10 * 60_000 },
   );
 }
 
