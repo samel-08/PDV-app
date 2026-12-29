@@ -184,7 +184,10 @@ test("avisos de vencimento e regras de cobrança", async (t) => {
       assert.equal(email.caixaDeSaidaSimulada().length, 2);
       const aviso = await setup.notificacaoEmpresa.findFirst({ where: { empresaId: "loja_a", lidaEm: null } });
       assert.ok(aviso?.emailEnviadoEm);
-      assert.equal(aviso?.emailTentativas, 1);
+      // O aviso conta rodadas, que podem ser duas se a segunda começar durante a
+      // primeira. A garantia é por destinatário: uma tentativa para cada um.
+      const envios = await setup.envioNotificacao.findMany({ where: { notificacaoId: aviso.id } });
+      assert.deepEqual(envios.map((e) => e.tentativas), [1, 1]);
       // Sem provedor: os avisos internos continuam; nada é enviado.
       delete process.env.PDV_EMAIL_PROVEDOR;
       assert.equal((await processarAvisos()).semProvedor, true);
@@ -212,6 +215,9 @@ test("avisos de vencimento e regras de cobrança", async (t) => {
       const [, pendente] = await envios();
       await setup.envioNotificacao.update({ where: { id: pendente.id }, data: { reservadoAte: new Date(Date.now() + 60_000) } });
       assert.equal((await processarAvisos()).emailsEnviados, 0);
+      // Essa rodada é contada no aviso, mas não no destinatário.
+      const doAviso = await setup.notificacaoEmpresa.findUniqueOrThrow({ where: { id: aviso.id } });
+      assert.deepEqual([doAviso.emailTentativas, (await envios()).map((e) => e.tentativas)], [2, [1, 1]]);
       // O processo caiu e a reserva venceu: o envio é retomado, com a mesma chave.
       await setup.envioNotificacao.update({ where: { id: pendente.id }, data: { reservadoAte: new Date(Date.now() - 1) } });
       const [x, y] = await Promise.all([processarAvisos(), processarAvisos()]);
