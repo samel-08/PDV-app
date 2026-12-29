@@ -10,7 +10,7 @@ import {
   separadorDecimal,
   type Separador,
 } from "../src/lib/numero";
-import { parseProdutosCsv } from "../src/lib/csv-produtos-import";
+import { parseProdutosCsv, textoDoCsv } from "../src/lib/csv-produtos-import";
 import { autoDetectMapping, normalizeRows, parseFileBuffer } from "../src/lib/importar-produtos-flexivel";
 
 test("quantidade digitada: vírgula e ponto valem o mesmo, com até três casas", () => {
@@ -165,6 +165,93 @@ test("planilha com texto internacional, ambíguo ou inválido", () => {
   assert.match(ambigua.errors[0].message ?? "", /Preço de venda: "1\.234" pode ser 1,234 ou 1234.*Estoque atual: "1\.500" pode ser 1,5 ou 1500/);
   // Antes: custo ilegível e estoque negativo eram gravados como zero.
   assert.match(ambigua.errors[1].message ?? "", /Preço de custo: "x" não é um número; Estoque atual: "-2" é negativo/);
+});
+
+test("código com máscara do Excel continua como aparece; só a notação científica vira dígitos", () => {
+  const { normalized, errors } = importar(
+    planilha([
+      CABECALHO,
+      [[12, '"REF"0000'], "Com prefixo", 1, 2, 1, null],
+      [[1012100, '0000"."00"."00'], "Com pontos", 1, 2, 1, null],
+      [1.01, "Com decimal", 1, 2, 1, null],
+      [7891234567890, "Longo", 1, 2, 1, 7891234567890],
+      [2e15, "Longo demais", 1, 2, 1, null],
+    ], "xlsx"),
+    "codigos.xlsx",
+  );
+  assert.deepEqual(errors.map((e) => e.line), [6]);
+  assert.match(errors[0].message ?? "", /mais de 15 dígitos/);
+  assert.deepEqual(normalized.map((r) => r.codigo), ["REF0012", "0101.21.00", "1.01", "7891234567890"]);
+  assert.equal(normalized[3].codigoBarras, "7891234567890");
+});
+
+test("célula de erro do Excel recusa a linha; resíduo de fórmula não muda o centavo", () => {
+  const folha = XLSX.utils.aoa_to_sheet([["Codigo", "Nome", "Custo", "Venda", "Estoque"], ["", "Sem código", 1, 2, 3], ["B", "Fio", 0.7 * 1.15, 2, 3]]);
+  folha.A2 = { t: "e", v: 0x2a, w: "#N/A" };
+  // O código de barras não é gravado: um erro nele não recusa o produto.
+  folha.F1 = { t: "s", v: "EAN" };
+  folha.F3 = { t: "e", v: 0x2a, w: "#N/A" };
+  folha["!ref"] = "A1:F3";
+  const livro = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(livro, folha, "P");
+  const { normalized, errors } = importar(XLSX.write(livro, { type: "buffer", bookType: "xlsx" }) as Buffer, "erro.xlsx");
+  assert.match(errors[0].message ?? "", /há célula com erro \(#N\/A\)/);
+  assert.ok(0.7 * 1.15 < 0.805, "em ponto flutuante, arredondaria para 80 centavos");
+  assert.deepEqual(normalized.map((r) => [r.codigo, r.precoCustoCentavos]), [["B", 81]]);
+});
+
+test("a pista do separador vale entre custo e venda, e célula numérica não serve de pista", () => {
+  const linha = (custo: string | number, venda: string) =>
+    importar(planilha([CABECALHO, ["A", "Tv", custo, venda, 1, null]], "xlsx"), "pista.xlsx");
+  assert.equal(linha("1.234", "12,90").normalized[0].precoCustoCentavos, 123_400);
+  assert.equal(linha("12,90", "1.234").normalized[0].precoVendaCentavos, 123_400);
+  assert.match(linha(12.9, "1.234").errors[0].message ?? "", /pode ser 1,234 ou 1234/);
+});
+
+test("CSV salvo pelo Excel em Windows-1252 mantém os acentos", () => {
+  const latino = Buffer.from("Código;Descrição;Custo;Preço de venda\n1;Pão de açúcar;1,00;2,50\n", "latin1");
+  const { normalized, errors } = importar(latino, "latino.csv");
+  assert.deepEqual([errors, normalized.map((r) => [r.codigo, r.nome, r.precoVendaCentavos])], [[], [["1", "Pão de açúcar", 250]]]);
+  assert.deepEqual(parseProdutosCsv(textoDoCsv(latino)).rows.map((r) => r.nome), ["Pão de açúcar"]);
+  assert.equal(textoDoCsv(Buffer.from("\uFEFFPão €", "utf8")), "Pão €");
+});
+
+test("CSV: vírgula decimal sem aspas desloca as colunas e recusa a linha", () => {
+  const texto = "Codigo,Nome,Custo,Venda\n1,Queijo,18,90,28,90\n2,Pão,1.00,2.50\n";
+  const { normalized, errors } = importar(texto, "deslocado.csv");
+  assert.deepEqual([errors.map((e) => e.line), normalized.map((r) => [r.codigo, r.precoVendaCentavos])], [[2], [["2", 250]]]);
+  assert.match(errors[0].message ?? "", /mais colunas que no cabeçalho/);
+  // A última célula vazia também denuncia o deslocamento: 28,90 viraria 28 e o estoque, 90.
+  const vazia = importar("Codigo,Produto,Preco de venda,Estoque,Obs\n1,Arroz,28,90,10,\n", "vazia.csv");
+  assert.deepEqual([vazia.normalized.length, vazia.errors.length], [0, 1]);
+  // Com ponto e vírgula a vírgula não separa colunas: uma anotação à direita é ignorada.
+  const nota = importar("Codigo;Nome;Venda\n1;Pão;28,90;conferir\n", "nota.csv");
+  assert.deepEqual([nota.errors, nota.normalized[0].precoVendaCentavos], [[], 2_890]);
+  const rapida = parseProdutosCsv(texto);
+  assert.deepEqual(rapida.rows.map((r) => [r.line, r.codigo]), [[3, "2"]]);
+  assert.match(rapida.logs.at(-1)?.message ?? "", /mais colunas que no cabeçalho/);
+});
+
+test("fórmula gravada sem resultado recusa a linha em vez de valer zero", () => {
+  const pacote = XLSX.CFB.read(planilha([CABECALHO, ["A", "Tv", 4, 5, 1, null], ["B", "Fio", 1, 5, 2, null]], "xlsx"), { type: "buffer" });
+  const folha = XLSX.CFB.find(pacote, "/xl/worksheets/sheet1.xml")!;
+  const xml = Buffer.from(folha.content as Uint8Array).toString("utf8").replace(/(<c r="C2"[^>]*>)<v>4<\/v>/, "$1<f>D2*2</f>");
+  assert.match(xml, /<f>D2\*2<\/f><\/c>/);
+  folha.content = Buffer.from(xml);
+  folha.size = folha.content.length;
+  const { normalized, errors } = importar(XLSX.CFB.write(pacote, { type: "buffer", fileType: "zip" }) as Buffer, "formula.xlsx");
+  assert.deepEqual(normalized.map((r) => r.codigo), ["B"]);
+  assert.deepEqual(errors.map((e) => e.line), [2]);
+  assert.match(errors[0].message ?? "", /fórmula sem resultado\. Abra e salve o arquivo no Excel/);
+});
+
+test("CSV: a linha informada é a do arquivo, e o peso não decide o formato do preço", () => {
+  const { normalized, errors } = importar("Codigo;Nome;Custo;Venda;Estoque\n\n1;Queijo;1,00;2,00;0,500\n\n2;Ruim;x;2,00;1\n", "linhas.csv");
+  assert.deepEqual([normalized.map((r) => r.line), errors.map((e) => e.line)], [[3], [5]]);
+  // Antes: o ponto de "0.500" fazia o preço "1.234" ser gravado como R$ 1,23.
+  const peso = importar("Codigo;Nome;Custo;Venda;Estoque\n1;Queijo;;1.234;0.500\n", "peso.csv");
+  assert.equal(peso.normalized.length, 0);
+  assert.match(peso.errors[0].message ?? "", /Preço de venda: "1\.234" pode ser 1,234 ou 1234/);
 });
 
 test("CSV brasileiro (ponto e vírgula) e internacional", () => {

@@ -3,7 +3,6 @@
  * Com mapeamento manual de colunas e detecção automática inteligente.
  */
 import * as XLSX from "xlsx";
-import { parse as csvParse } from "csv-parse/sync";
 import {
   lerEstoqueDaCelula,
   lerPrecoDaCelula,
@@ -12,7 +11,7 @@ import {
 } from "@/lib/dinheiro";
 import { digitosDoNumero } from "@/lib/numero";
 import type { UnidadeMedida } from "@/lib/validators";
-import { delimitadorCsv, normalizeUnidadeMedida } from "@/lib/csv-produtos-import";
+import { lerCsv, normalizeUnidadeMedida, textoDoCsv } from "@/lib/csv-produtos-import";
 
 // --------------- Tipos ---------------
 
@@ -44,7 +43,7 @@ export const SYSTEM_FIELDS: { key: SystemField; label: string; required: boolean
 export type ColumnMapping = Record<SystemField, number | null>; // index of source column or null
 
 /** Linha de dados com o número que ela tem no arquivo, para as mensagens. */
-export type LinhaArquivo = { numero: number; celulas: Celula[] };
+export type LinhaArquivo = { numero: number; celulas: Celula[]; problema?: string };
 
 export type ParsedFile = {
   headers: string[];
@@ -85,54 +84,66 @@ export function parseFileBuffer(buffer: Buffer, fileName: string): ParsedFile {
 }
 
 function parseCsvBuffer(buffer: Buffer, fileName: string): ParsedFile {
-  const text = buffer.toString("utf8").replace(/^\uFEFF/, "");
-
-  let records: string[][];
+  let linhas: ReturnType<typeof lerCsv>;
   try {
-    records = csvParse(text, {
-      delimiter: delimitadorCsv(text),
-      skip_empty_lines: true,
-      trim: true,
-      relax_column_count: true,
-      bom: true,
-    }) as string[][];
+    linhas = lerCsv(textoDoCsv(buffer));
   } catch (e) {
     throw new Error(
       `Falha ao interpretar CSV: ${e instanceof Error ? e.message : "erro desconhecido"}`
     );
   }
 
-  if (records.length === 0) {
+  const [cabecalho, ...dados] = linhas;
+  if (!cabecalho) {
     throw new Error("Arquivo vazio ou sem dados.");
   }
 
-  const headers = records[0]!.map((h) => h.trim());
-  const rows = records
-    .slice(1)
-    .map((r, i) => ({ numero: i + 2, celulas: r.map((texto) => ({ texto })) }));
+  const headers = cabecalho.celulas;
+  const rows = dados.map((linha) => ({ ...linha, celulas: linha.celulas.map((texto) => ({ texto })) }));
 
   return { headers, rows, totalRows: rows.length, fileName };
 }
 
 /**
- * Lê o VALOR guardado na célula numérica, não o texto formatado: o texto segue o
- * formato americano ("1,234.56") e só tem as casas visíveis. Datas e percentuais
- * ficam só como texto, porque o número interno não é o que a pessoa vê.
+ * Guarda os dois lados da célula numérica. O VALOR serve a preços e estoques: o
+ * texto formatado é americano ("1,234.56") e só tem as casas visíveis. O TEXTO
+ * serve a códigos e nomes, onde a máscara faz parte do código ("REF0012").
+ * Datas e percentuais ficam só como texto: o número interno não é o que se vê.
  */
 function lerCelulaExcel(celula: XLSX.CellObject | undefined): Celula {
-  if (!celula || celula.v === undefined) return { texto: "" };
+  // Fórmula que o programa de origem gravou sem calcular: não é uma célula vazia.
+  if (celula?.t === "z" && celula.f)
+    return { texto: "", problema: "há fórmula sem resultado. Abra e salve o arquivo no Excel" };
+  if (!celula || celula.t === "z" || celula.v === undefined) return { texto: "" };
   const texto = String(celula.w ?? celula.v).trim();
+  if (celula.t === "e") return { texto, problema: `há célula com erro (${texto})` };
   const formato = String(celula.z ?? "");
   if (typeof celula.v !== "number" || celula.t !== "n") return { texto };
   if (XLSX.SSF.is_date(formato) || formato.includes("%")) return { texto };
-  // "00123" (código com zeros) continua como aparece; valores e códigos de barras
-  // longos ("7.89E+12") mostram os dígitos de verdade.
-  const digitos = digitosDoNumero(celula.v)?.replace(".", ",");
-  return { texto: digitos && /[.,E]/.test(texto) ? digitos : texto, numero: celula.v };
+  // Código de barras longo aparece como "7.89E+12": aí valem os dígitos.
+  if (!/^-?\d(\.\d+)?E[+-]\d+$/.test(texto)) return { texto, numero: celula.v };
+  const digitos = digitosDoNumero(celula.v);
+  return digitos
+    ? { texto: digitos, numero: celula.v }
+    : { texto, problema: `"${texto}" tem mais de 15 dígitos e o Excel já perdeu parte deles. Use uma coluna de texto` };
+}
+
+const CAMPOS_NUMERICOS = ["precoCusto", "precoVenda", "estoqueAtual", "estoqueMinimo"] as const;
+
+/** Prévia: as colunas de valor mostram o número que será lido, com vírgula decimal. */
+export function linhasDaPrevia(rows: LinhaArquivo[], mapping: ColumnMapping): string[][] {
+  const numericas = new Set<number | null>(CAMPOS_NUMERICOS.map((campo) => mapping[campo]));
+  return rows.map(({ celulas }) =>
+    celulas.map(({ texto, numero }, coluna) =>
+      numero !== undefined && numericas.has(coluna)
+        ? (digitosDoNumero(numero)?.replace(".", ",") ?? texto)
+        : texto,
+    ),
+  );
 }
 
 function parseExcelBuffer(buffer: Buffer, fileName: string): ParsedFile {
-  const workbook = XLSX.read(buffer, { type: "buffer", cellNF: true });
+  const workbook = XLSX.read(buffer, { type: "buffer", cellNF: true, sheetStubs: true });
   const sheetName = workbook.SheetNames[0];
   if (!sheetName) throw new Error("Arquivo Excel vazio (sem planilhas).");
 
@@ -145,11 +156,13 @@ function parseExcelBuffer(buffer: Buffer, fileName: string): ParsedFile {
   const linhas: LinhaArquivo[] = [];
   for (let r = inicio.r; r <= fim.r; r++) {
     const celulas = colunas.map((coluna) => lerCelulaExcel(sheet[`${coluna}${r + 1}`]));
-    if (celulas.some((c) => c.texto)) linhas.push({ numero: r + 1, celulas });
+    if (celulas.some((c) => c.texto || c.problema)) linhas.push({ numero: r + 1, celulas });
   }
 
-  const [cabecalho, ...rows] = linhas;
-  if (!cabecalho) throw new Error("Planilha vazia.");
+  // O cabeçalho é a primeira linha com texto; antes dela pode haver só fórmulas vazias.
+  const inicial = linhas.findIndex((linha) => linha.celulas.some((c) => c.texto));
+  const [cabecalho, ...rows] = linhas.slice(Math.max(0, inicial));
+  if (inicial < 0) throw new Error("Planilha vazia.");
   return { headers: cabecalho.celulas.map((c) => c.texto), rows, totalRows: rows.length, fileName };
 }
 
@@ -291,11 +304,14 @@ export function normalizeRows(
   const errors: ImportResultRow[] = [];
   const celulaDe = (linha: LinhaArquivo, field: SystemField): Celula =>
     linha.celulas[mapping[field] ?? -1] ?? { texto: "" };
-  const decimal = separadorDasCelulas(
-    rows.flatMap((linha) =>
-      (["precoCusto", "precoVenda", "estoqueAtual", "estoqueMinimo"] as const).map((f) => celulaDe(linha, f)),
-    ),
-  );
+  // Um peso "0.500" não prova que o preço "1.234" seja decimal: os preços só
+  // aceitam a evidência dos próprios preços.
+  const separadorEm = (campos: readonly SystemField[]) =>
+    separadorDasCelulas(rows.flatMap((linha) => campos.map((f) => celulaDe(linha, f))));
+  const decimal = {
+    preco: separadorEm(["precoCusto", "precoVenda"]),
+    estoque: separadorEm(CAMPOS_NUMERICOS),
+  };
 
   for (const linha of rows) {
     const line = linha.numero;
@@ -304,18 +320,25 @@ export function normalizeRows(
     const nome = getValue("nome");
     if (!nome) {
       // Linha vazia - ignorar silenciosamente
-      if (linha.celulas.every((cell) => !cell.texto.trim())) continue;
+      if (linha.celulas.every((cell) => !cell.texto.trim() && !cell.problema)) continue;
       errors.push({ line, status: "erro", message: "Nome do produto vazio." });
       continue;
     }
 
     // Vazio vale zero, menos no preço de venda. Valor ilegível recusa a linha:
     // gravar zero no lugar apagaria o custo ou o estoque sem ninguém notar.
-    const problemas: string[] = [];
+    const daLinha = new Set([
+      linha.problema,
+      // A coluna do código de barras não é gravada: um erro nela não afeta o produto.
+      ...Object.entries(mapping).map(([campo, coluna]) =>
+        campo === "codigoBarras" ? undefined : linha.celulas[coluna ?? -1]?.problema,
+      ),
+    ]);
+    const problemas = [...daLinha].filter((problema) => problema !== undefined);
     const ler = (field: SystemField, rotulo: string, leitor: typeof lerPrecoDaCelula, obrigatorio = false) => {
       const celula = celulaDe(linha, field);
-      if (!obrigatorio && !celula.texto.trim()) return 0;
-      const { valor, erro } = leitor(celula, decimal);
+      if (celula.problema || (!obrigatorio && !celula.texto.trim())) return 0;
+      const { valor, erro } = leitor(celula, leitor === lerPrecoDaCelula ? decimal.preco : decimal.estoque);
       if (erro !== null) problemas.push(`${rotulo}: ${erro}`);
       return valor ?? 0;
     };

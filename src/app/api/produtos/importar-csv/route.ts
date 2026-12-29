@@ -1,6 +1,6 @@
 import { tenantRoute, MANAGERS } from "@/lib/tenant-route";
 import { NextResponse } from "next/server";
-import { parseProdutosCsv } from "@/lib/csv-produtos-import";
+import { parseProdutosCsv, textoDoCsv } from "@/lib/csv-produtos-import";
 import { importProdutosFromRows } from "@/lib/run-produtos-csv-import";
 
 export const runtime = "nodejs";
@@ -35,7 +35,7 @@ export async function POST(req: Request) {
             { status: 400 },
           );
         }
-        text = await file.text();
+        text = textoDoCsv(new Uint8Array(await file.arrayBuffer()));
         origem = file.name || "upload";
       } else {
         return NextResponse.json(

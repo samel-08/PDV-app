@@ -43,8 +43,11 @@ export function reaisParaCentavos(texto: string): number {
   return centavos <= MAXIMO_ENTRADA_CENTAVOS ? centavos : Number.NaN;
 }
 
-/** Célula de planilha: o texto e, quando a célula é numérica, o valor guardado. */
-export type Celula = { texto: string; numero?: number };
+/**
+ * Célula de planilha: o texto e, quando a célula é numérica, o valor guardado.
+ * `problema` explica por que ela não pode ser usada; a linha inteira é recusada.
+ */
+export type Celula = { texto: string; numero?: number; problema?: string };
 
 const semMoeda = (texto: string) => texto.trim().replace(/^R\$\s*/i, "");
 

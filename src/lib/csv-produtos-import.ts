@@ -74,6 +74,43 @@ export function delimitadorCsv(texto: string): "," | ";" {
   return cabecalho.split(";").length > cabecalho.split(",").length ? ";" : ",";
 }
 
+/** O Excel em português salva CSV em Windows-1252; lido como UTF-8, "Pão" viraria "P\uFFFDo". */
+export function textoDoCsv(bytes: Uint8Array): string {
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    return new TextDecoder("windows-1252").decode(bytes);
+  }
+}
+
+export type LinhaCsv = { numero: number; celulas: string[]; problema?: string };
+
+/** Vírgula decimal sem aspas parte o preço em duas colunas: 28,90 seria lido como 28. */
+const COLUNAS_A_MAIS = "há mais colunas que no cabeçalho. Valores com vírgula precisam de aspas";
+
+/**
+ * Linhas preenchidas do CSV, com o número que elas têm no arquivo. Num arquivo
+ * separado por vírgulas, qualquer célula a mais que o cabeçalho, mesmo vazia,
+ * indica colunas deslocadas. Com ponto e vírgula, a vírgula decimal não separa nada.
+ */
+export function lerCsv(texto: string): LinhaCsv[] {
+  const delimiter = delimitadorCsv(texto);
+  const linhas = parse(texto, {
+    delimiter,
+    skip_empty_lines: true,
+    trim: true,
+    relax_column_count: true,
+    bom: true,
+    info: true,
+  }) as unknown as { record: string[]; info: { lines: number } }[];
+  const colunas = linhas[0]?.record.length ?? 0;
+  return linhas.map(({ record, info }) => ({
+    numero: info.lines,
+    celulas: record,
+    ...(delimiter === "," && record.length > colunas ? { problema: COLUNAS_A_MAIS } : {}),
+  }));
+}
+
 export function normalizeUnidadeMedida(raw: string): UnidadeMedida | null {
   const u = String(raw ?? "")
     .trim()
@@ -124,16 +161,16 @@ export function parseProdutosCsv(text: string): {
 } {
   const logs: CsvImportLogEntry[] = [];
   const stripped = text.replace(/^\uFEFF/, "");
-  let records: Record<string, string>[] = [];
+  let cabecalho: string[] = [];
+  let linhas: { line: number; record: Record<string, string>; problema?: string }[] = [];
   try {
-    records = parse(stripped, {
-      columns: true,
-      delimiter: delimitadorCsv(stripped),
-      skip_empty_lines: true,
-      trim: true,
-      relax_column_count: true,
-      bom: true,
-    }) as Record<string, string>[];
+    const [primeira, ...dados] = lerCsv(stripped);
+    cabecalho = primeira?.celulas ?? [];
+    linhas = dados.map(({ numero, celulas, problema }) => ({
+      line: numero,
+      record: Object.fromEntries(cabecalho.map((coluna, i) => [coluna, celulas[i] ?? ""])),
+      problema,
+    }));
   } catch (e) {
     logs.push({
       level: "error",
@@ -143,12 +180,12 @@ export function parseProdutosCsv(text: string): {
     return { rows: [], logs };
   }
 
-  if (!records.length) {
+  if (!linhas.length) {
     logs.push({ level: "warn", line: 0, message: "Nenhuma linha de dados encontrada (após o cabeçalho)." });
     return { rows: [], logs };
   }
 
-  const first = records[0]!;
+  const first = linhas[0]!.record;
   const hasCodigo = resolveField(first, "codigo") !== "" || Object.keys(first).some((h) => HEADER_ALIASES[normalizeHeaderKey(h)] === "codigo");
   const hasNome = resolveField(first, "nome") !== "" || Object.keys(first).some((h) => HEADER_ALIASES[normalizeHeaderKey(h)] === "nome");
   const hasCusto = Object.keys(first).some((h) => HEADER_ALIASES[normalizeHeaderKey(h)] === "custo");
@@ -163,14 +200,11 @@ export function parseProdutosCsv(text: string): {
   }
 
   const decimal = separadorDasCelulas(
-    records.flatMap((r) => [{ texto: resolveField(r, "custo") }, { texto: resolveField(r, "precoVenda") }]),
+    linhas.flatMap(({ record: r }) => [{ texto: resolveField(r, "custo") }, { texto: resolveField(r, "precoVenda") }]),
   );
   const rows: NormalizedProdutoRow[] = [];
-  let line = 1;
 
-  for (const record of records) {
-    line += 1;
-
+  for (const { line, record, problema } of linhas) {
     if (isRowEmpty(record)) {
       logs.push({ level: "info", line, message: "Linha vazia ignorada." });
       continue;
@@ -186,6 +220,10 @@ export function parseProdutosCsv(text: string): {
       logs.push({ level: "warn", line, message: `Código muito longo (>64). Truncado: ${codigo.slice(0, 64)}` });
     }
     const codigoFinal = codigo.slice(0, 64);
+    if (problema) {
+      logs.push({ level: "warn", line, message: `Linha ignorada: "${codigoFinal}", ${problema}.` });
+      continue;
+    }
 
     const custo = lerPrecoDaCelula({ texto: resolveField(record, "custo") }, decimal);
     const venda = lerPrecoDaCelula({ texto: resolveField(record, "precoVenda") }, decimal);
