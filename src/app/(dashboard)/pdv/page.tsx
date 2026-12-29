@@ -271,7 +271,8 @@ const CartRow = memo(function CartRow({
         <div className="inline-flex items-center rounded-lg border border-zinc-200 dark:border-zinc-700">
           <button
             type="button"
-            className="inline-flex h-8 w-8 items-center justify-center hover:bg-zinc-50 dark:hover:bg-zinc-900"
+            className="inline-flex h-8 w-8 items-center justify-center hover:bg-zinc-50 disabled:opacity-40 dark:hover:bg-zinc-900"
+            disabled={!!line.erro}
             onClick={() => onInc(line.produtoId, -1)}
             aria-label="Diminuir quantidade"
           >
@@ -290,7 +291,8 @@ const CartRow = memo(function CartRow({
           />
           <button
             type="button"
-            className="inline-flex h-8 w-8 items-center justify-center hover:bg-zinc-50 dark:hover:bg-zinc-900"
+            className="inline-flex h-8 w-8 items-center justify-center hover:bg-zinc-50 disabled:opacity-40 dark:hover:bg-zinc-900"
+            disabled={!!line.erro}
             onClick={() => onInc(line.produtoId, 1)}
             aria-label="Aumentar quantidade"
           >
@@ -451,8 +453,9 @@ export default function PdvPage() {
     },
     onSuccess: (data, codigoBarras) => {
       lastInterpreted.current = codigoBarras;
-      addToCartQty(data.produto, data.quantidade, false);
+      const adicionado = addToCartQty(data.produto, data.quantidade, false);
       setQ("");
+      if (!adicionado) return;
       setLastAddedName(data.produto.nome);
       flashSearch("ok");
       focusSearch();
@@ -530,9 +533,18 @@ export default function PdvPage() {
     if (showNotFound) flashSearch("err");
   }, [showNotFound, flashSearch]);
 
-  function addToCartQty(p: Produto, qty: number, showToast = true) {
-    if (!Number.isFinite(qty) || qty < 0.0005) return;
+  function addToCartQty(p: Produto, qty: number, showToast = true): boolean {
+    if (!Number.isFinite(qty) || qty < 0.0005) return false;
     const qRounded = normalizarQuantidade(qty);
+    // Somar a uma quantidade ilegível apagaria o erro e venderia outra quantidade.
+    // O foco segue na busca: o próximo bipe do leitor não pode cair na quantidade.
+    const pendente = cart.find((l) => l.produtoId === p.id && l.erro);
+    if (pendente) {
+      flashSearch("err");
+      focusSearch();
+      toast.push("error", `${p.nome} não foi somado. Corrija a quantidade dele no carrinho.`);
+      return false;
+    }
     setCart((prev) => {
       const idx = prev.findIndex((x) => x.produtoId === p.id);
       if (idx === -1) {
@@ -559,6 +571,7 @@ export default function PdvPage() {
     flashSearch("ok");
     focusSearch();
     if (showToast) toast.push("success", `${p.nome} adicionado.`);
+    return true;
   }
 
   function addToCart(p: Produto) {

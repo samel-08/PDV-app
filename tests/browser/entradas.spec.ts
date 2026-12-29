@@ -82,6 +82,16 @@ test("PDV: quantidade digitada tecla a tecla é a que vai para a venda", async (
       await expect(campo).toBeFocused();
     }
 
+    // Somar o mesmo produto não apaga o erro nem troca a quantidade em silêncio.
+    await digitar("1.500");
+    await expect(linha.getByRole("button", { name: "Aumentar quantidade" })).toBeDisabled();
+    await expect(linha.getByRole("button", { name: "Diminuir quantidade" })).toBeDisabled();
+    await page.locator("#pdv-busca-produto").fill("Item QTDTECLA");
+    await page.getByRole("button", { name: /Item QTDTECLA/ }).first().click();
+    await expect(page.getByText(/não foi somado\. Corrija a quantidade/)).toBeVisible();
+    await expect(campo).toHaveValue("1.500");
+    await expect(linha.getByRole("cell").nth(3)).toHaveText("—");
+
     await digitar("1,5");
     await page.getByRole("button", { name: /Finalizar venda/ }).click();
     await page.getByPlaceholder("Valor", { exact: true }).fill("15,00");
