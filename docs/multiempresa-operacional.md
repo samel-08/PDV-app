@@ -105,6 +105,8 @@ As requisições da interface levam `X-PDV-Session`, vinculado à sessão carreg
 - Estoque é conferido e baixado na transação; quando estoque negativo é proibido, a atualização também exige saldo suficiente.
 - Gravar um saldo absoluto (edição do cadastro ou ajuste do tipo "definir valor") exige `estoqueAnterior`, o saldo que estava na tela. Com a linha travada, o servidor compara: se uma venda ou entrada mudou o saldo, responde 409 `ESTOQUE_ALTERADO` com o saldo atual e não grava nada. Entradas e saídas somam ao saldo atual e não precisam disso.
 - A importação de tabela no modo "atualizar" é a exceção: o estoque do arquivo substitui o saldo, com aviso na tela. Para manter o saldo, deixe a coluna sem mapear.
+- A importação grava lotes de 25 linhas, na mesma fila (SQLite) e com a mesma ordem de travas (PostgreSQL) das vendas: as duas podem correr juntas. O relatório só conta o que foi confirmado no banco.
+- Com o banco ocupado além do limite, vendas, caixa, estoque e cadastros respondem 409 e não gravam nada. A importação responde 200 com as linhas que faltaram marcadas como erro, porque as anteriores já entraram.
 - Caixa é validado dentro da transação da venda. Fechamento e movimentações também são transacionais; não se conclui uma venda nova num caixa já fechado.
 - Há um índice parcial para uma sessão aberta por empresa. Aberturas concorrentes não criam dois caixas abertos.
 - Em conflito, a operação pode ser recusada para nova tentativa. O teste da última unidade exige uma venda aceita e outra recusada, sem saldo negativo; isso não é uma garantia de capacidade/carga para produção.

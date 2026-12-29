@@ -31,3 +31,14 @@ O saldo esperado MUST ser igual à soma das movimentações do caixa, mesmo com 
 #### Scenario: Fechamento durante vendas
 - **WHEN** o caixa é fechado junto com outras operações
 - **THEN** o que entrou antes está no saldo e o restante é recusado
+
+### Requirement: Relatório fiel da importação
+O relatório da importação MUST contar só o que ficou gravado, e uma linha recusada MUST NOT desfazer as outras. Sem a coluna de estoque mapeada, importar MUST NOT fazer vendas simultâneas perderem baixas.
+
+#### Scenario: Código cadastrado por outra pessoa no meio da importação
+- **WHEN** um dos 10 códigos do arquivo é criado por outra sessão durante a gravação
+- **THEN** o relatório mostra 9 criados e 1 ignorado, e os 9 estão no banco
+
+#### Scenario: Banco ocupado no meio
+- **WHEN** o banco fica ocupado além do limite depois do primeiro lote
+- **THEN** o primeiro lote fica gravado, e as linhas restantes aparecem como não gravadas

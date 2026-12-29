@@ -43,3 +43,19 @@ Quantidades, preços e estoques digitados ou importados MUST seguir a mesma regr
 #### Scenario: Código com máscara
 - **WHEN** a célula de código guarda 12 com a máscara `"REF"0000`
 - **THEN** o código importado é `REF0012`, e nenhum outro produto é alterado
+
+#### Scenario: Vírgula decimal sem aspas em CSV de vírgulas
+- **WHEN** a linha é `1,Queijo,28,90,10`, com cinco colunas no cabeçalho, e nada no arquivo prova que a vírgula só separa colunas
+- **THEN** a linha é recusada, e R$ 28,00 não é gravado
+
+#### Scenario: Texto com extensão .xls
+- **WHEN** um arquivo `.xls` contém texto, HTML ou XML com `28,90` e `1.234,56`
+- **THEN** os preços são R$ 28,90 e R$ 1.234,56
+
+#### Scenario: Atualização sem todas as colunas
+- **WHEN** o modo "atualizar" roda sem mapear custo, unidade, status ou estoque
+- **THEN** o produto mantém os valores que tinha
+
+#### Scenario: Unidade desconhecida
+- **WHEN** a unidade da linha é `LT`
+- **THEN** a linha é recusada, e a unidade não vira UN

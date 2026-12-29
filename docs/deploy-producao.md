@@ -24,6 +24,7 @@ provedor de pagamento contratados. Nenhuma credencial real está no repositório
 | `PDV_CHAVE_DADOS` | 64 caracteres hex aleatórios, **diferentes** da chave de sessão | Cifra a verificação em duas etapas do painel. Guarde no cofre e no plano de backup: perdê-la exige redefinir pelo terminal cada conta do painel. O readiness falha sem ela. |
 | `PDV_PROXIES_CONFIAVEIS` | `1` (um proxy na frente) | Quantos proxies acrescentam o IP em `X-Forwarded-For`. Valor errado para mais permite forjar o IP nos limites de tentativas. |
 | `PDV_COOKIE_SECURE` | `true` | Cookies só via HTTPS. |
+| `TZ` | `America/Sao_Paulo` | O painel e o histórico de vendas separam os dias pelo fuso do servidor. Em UTC, a venda das 21h cai no dia seguinte. |
 | `PDV_PAGAMENTO_SIMULADO` | `false` | Obrigatório: o simulador libera licenças sem dinheiro real. |
 | `PDV_LICENCA_OBRIGATORIA` | `true` (comercial) | Empresa sem licença fica só em consulta. |
 | `PDV_LICENCA_AVISO_DIAS` / `PDV_LICENCA_TOLERANCIA_DIAS` | ex.: `5` / `3` | Valores iniciais, iguais em todas as instâncias; depois o super admin ajusta em **Regras de cobrança** no painel. |
@@ -44,10 +45,11 @@ remova), `PDV_PAGAMENTO_SIMULADO_SEGREDO`, `PDV_TEST_POSTGRES_URL`.
 3. `npm run admin:create` com `ADMIN_NAME/ADMIN_LOGIN/ADMIN_PASSWORD` temporários; depois remova a senha do ambiente.
    No primeiro acesso ao `/admin`, cadastre o aplicativo autenticador e guarde os 10 códigos de
    recuperação fora do celular. Sem o aparelho e sem códigos, a conta só volta pelo terminal
-   (`ADMIN_RESET_EXISTING=true npm run admin:create`, que também remove a verificação).
+   (`ADMIN_RESET_EXISTING=true npm run admin:create`, que também remove a verificação, recusa login
+   inexistente e fica na auditoria).
 4. `npm run build` e inicie com `npm run start` (ou o servidor `standalone`).
 5. Configure o proxy: HTTPS, redirecionamento HTTP→HTTPS, `Strict-Transport-Security: max-age=31536000; includeSubDomains`,
-   limite de corpo (ex.: 1 MB) e repasse de `X-Forwarded-For`/`X-Forwarded-Proto`.
+   limite de corpo (ex.: 1 MB, mas 11 MB em `/api/produtos/importar-*`, que recebe planilhas de até 10 MB) e repasse de `X-Forwarded-For`/`X-Forwarded-Proto`.
 6. Health checks do orquestrador: liveness `GET /api/health`; readiness `GET /api/health/ready`
    (200 só com banco acessível, schema v6 e configuração de produção válida; 503 caso contrário,
    sem detalhes sensíveis).
@@ -66,7 +68,7 @@ remova), `PDV_PAGAMENTO_SIMULADO_SEGREDO`, `PDV_TEST_POSTGRES_URL`.
       roteiro de sandbox de [integracoes-externas.md](integracoes-externas.md) concluídos.
 - [ ] `PDV_PAGAMENTO_SIMULADO=false` e readiness 200.
 - [ ] Verificação em duas etapas cadastrada em todas as contas do painel; `PDV_CHAVE_DADOS` no cofre e no backup.
-- [ ] Provedor de e-mail transacional integrado (sem ele, convites e senhas são entregues pelo administrador da loja).
+- [ ] Provedor de e-mail transacional integrado (sem ele, a loja entrega os convites e links dos logins dela, e as contas da plataforma dependem do [terminal](recuperacao-de-acesso.md)).
 - [ ] `npm run test:postgres` executado contra um PostgreSQL real de homologação (concorrência real).
 - [ ] Atualização para a v6 ensaiada com uma cópia da base do cliente.
 - [ ] Backup automático ativo e uma restauração testada.

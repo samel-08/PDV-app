@@ -54,7 +54,10 @@ Travas portáveis (funcionam igual em SQLite e PostgreSQL), sem SQL específico:
   movimentações só depois das vendas em andamento, e uma venda que chega depois do fechamento falha
   com 409 em vez de entrar num caixa fechado.
 - **Estoque**: `travarProduto()` trava a linha do produto, em ordem fixa de id, antes de ler o saldo.
-  Vendas e ajustes simultâneos não perdem movimentações.
+  Vendas, ajustes e importações simultâneos não perdem movimentações. A exceção é a importação com
+  a coluna de estoque mapeada, que substitui o saldo pelo do arquivo.
+- **Contas**: `travarConta()` trava a linha da pessoa antes de mexer em links de senha e sessões. Só um
+  link vale por vez, e um login com a senha antiga não abre sessão depois de uma redefinição.
 - **Licença**: renovação e estorno usam compare-and-swap sobre `expiraEm`; a operação perdedora é
   desfeita (409/erro temporário) e o provedor reenvia o webhook.
 - **Cobrança**: transições de status atômicas (`PENDENTE/EXPIRADO → PAGO`, `PAGO → ESTORNADO`):

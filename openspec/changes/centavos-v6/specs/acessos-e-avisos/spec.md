@@ -42,6 +42,21 @@ Listas, ações, contagens e mensagens da gestão de funcionários MUST depender
 - **WHEN** a senha de um login criado pela loja é definida por um link dela
 - **THEN** esse login abre só essa loja
 
+### Requirement: Links e sessões sob concorrência
+Cada pessoa MUST ter no máximo um link de senha válido, e uma troca de senha MUST encerrar todas as sessões, mesmo com emissões, logins e bloqueios simultâneos.
+
+#### Scenario: Duas emissões ao mesmo tempo
+- **WHEN** o terminal e "Esqueci minha senha" emitem um link para a mesma pessoa no mesmo instante
+- **THEN** só um dos links vale
+
+#### Scenario: Login com a senha antiga durante a redefinição
+- **WHEN** a senha é redefinida depois que um login conferiu a senha antiga e antes de ele abrir a sessão
+- **THEN** o login é recusado como senha errada, e nenhuma sessão fica aberta
+
+#### Scenario: Login durante um bloqueio
+- **WHEN** a loja bloqueia a pessoa depois que o login conferiu a senha e antes de ele abrir a sessão
+- **THEN** o login é recusado, e nenhuma sessão volta a valer na reativação
+
 ### Requirement: Recuperação emergencial pela plataforma
 O terminal MUST emitir só um link de uso único, depois de conferida a conta, e MUST registrar responsável e motivo. MUST NOT criar conta, empresa ou vínculo, nem mudar nome, cargo ou bloqueio.
 
@@ -50,7 +65,7 @@ O terminal MUST emitir só um link de uso único, depois de conferida a conta, e
 - **THEN** o comando recusa e nada muda no banco
 
 #### Scenario: Redefinição pelo provisionamento
-- **WHEN** `account:create` roda em modo de redefinição com login inexistente ou cargo diferente do atual
+- **WHEN** `account:create` roda em modo de redefinição com login inexistente, sem cargo ou com cargo diferente do atual
 - **THEN** o comando recusa, sem criar empresa ou conta e sem promover ninguém
 
 ### Requirement: Envio individual de avisos

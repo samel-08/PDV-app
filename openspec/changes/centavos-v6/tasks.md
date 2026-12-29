@@ -43,7 +43,16 @@
 - [x] 6.6 Recuperação emergencial pelo terminal (`docs/recuperacao-de-acesso.md`).
 - [x] 6.7 Importação: máscara do código, fórmula sem resultado e linha do CSV.
 
-## 7. Etapa seguinte (v7)
+## 7. Correções da auditoria final
 
-- [ ] 7.1 Remover as colunas em reais e os gatilhos, depois de um ciclo estável.
-- [ ] 7.2 Implementar a rotação de chaves.
+- [x] 7.1 Texto com extensão `.xls`, vírgula partida em CSV e unidade ou status desconhecido.
+- [x] 7.2 Modo "atualizar" mantém o que não foi mapeado.
+- [x] 7.3 Importação em lotes confirmados, na ordem de travas das vendas.
+- [x] 7.4 Links e sessões sob concorrência; redefinição pelo terminal com cargo explícito e auditoria do painel.
+- [ ] 7.5 Movimentação de estoque para cadastro, edição e importação: depende de decisão.
+- [ ] 7.6 Fuso horário da loja no painel e no histórico, hoje o do servidor.
+
+## 8. Etapa seguinte (v7)
+
+- [ ] 8.1 Remover as colunas em reais e os gatilhos, depois de um ciclo estável.
+- [ ] 8.2 Implementar a rotação de chaves.

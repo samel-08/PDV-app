@@ -103,18 +103,20 @@ encerra as sessões abertas. Depois, trate o caso como acesso indevido.
 | `SENHA_REDEFINIDA` | Senha definida pela pessoa, com a origem: terminal, e-mail ou administrador |
 | `SENHA_LINK_GERADO` | Link pedido na tela Funcionários |
 | `ACESSO_REDEFINIDO_TERMINAL` | `account:create` em modo de redefinição |
+| `ADMIN_REDEFINIDO_TERMINAL` | `admin:create` em modo de redefinição, para contas do painel |
 
 O painel mostra os últimos 50 registros de cada empresa. O link emitido pelo terminal
 não aparece lá, porque não pertence a uma empresa. Consulte o banco:
 
 ```sql
 SELECT "createdAt", "acao", "entidadeId", "detalhes" FROM "AuditLog"
-WHERE "acao" IN ('SENHA_LINK_TERMINAL', 'SENHA_REDEFINIDA', 'ACESSO_REDEFINIDO_TERMINAL')
+WHERE "acao" IN ('SENHA_LINK_TERMINAL', 'SENHA_REDEFINIDA', 'ACESSO_REDEFINIDO_TERMINAL', 'ADMIN_REDEFINIDO_TERMINAL')
 ORDER BY "createdAt" DESC;
 ```
 
-O responsável é o nome **informado** por quem operou, sem verificação. Guarde também
-o registro de acessos do próprio servidor.
+O responsável é o nome **informado** por quem operou, sem verificação. Consultas (passo 2)
+e tentativas recusadas não ficam na auditoria. Guarde também o registro de acessos do
+próprio servidor.
 
 ## Casos em que o link é recusado
 
@@ -135,7 +137,9 @@ Serve para **reativar uma conta bloqueada**, não para atender senha esquecida:
 
 - Quem opera define e conhece a senha, que fica em texto no `.env` até ser apagada.
 - **Reativa** a conta e o vínculo, e cancela sessões e links pendentes.
-- Exige `ACCOUNT_ROLE` igual ao cargo atual. Não muda nome nem cargo.
+- Exige `ACCOUNT_ROLE` igual ao cargo atual, sem valor padrão. Não muda nome nem cargo. A
+  única exceção é um cargo antigo, fora de `ADMINISTRADOR`, `GERENTE` e `CAIXA`, que não
+  permite entrar: aí vale o cargo informado. Confirme-o com a loja.
 - Recusa login inexistente e conta com vínculo em mais de uma empresa.
 - Não pede confirmação. Um login trocado pelo de um colega com o mesmo cargo muda a
   senha do colega.
