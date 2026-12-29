@@ -24,8 +24,8 @@ A demonstração e o desenvolvimento usam SQLite; a produção comercial está p
 ## Usuários e acesso
 
 - **Funcionários** (`/funcionarios`, só administrador): cadastrar, editar nome e cargo (administrador, gerente, caixa), bloquear, reativar e encerrar sessões. Mudança de cargo, bloqueio e troca de senha encerram as sessões da pessoa na hora. A loja nunca fica sem um administrador ativo, ninguém altera o próprio acesso, e cada alteração vai para a auditoria.
-- **Login por loja:** o administrador escolhe o usuário e o sistema acrescenta o código da loja (ex.: `maria.k3x9fa`). Assim o cadastro nunca revela logins de outras empresas. E-mail não é aceito como login de novos funcionários; contas existentes continuam iguais.
-- **Convite e senha:** o cadastro não define senha. Ele gera um link de convite (72 horas) que a própria pessoa usa para criar a senha. O administrador também gera links de redefinição (24 horas) para entregar pessoalmente.
+- **Login por loja:** o administrador escolhe o usuário e o sistema acrescenta o código da loja (ex.: `maria.k3x9fa`). Assim o cadastro nunca revela logins de outras empresas. E-mail não é aceito como login de novos funcionários. A lista e as ações usam só dados da própria loja: quem também acessa outra empresa aparece e responde igual a quem não acessa.
+- **Convite e senha:** o cadastro não define senha. Ele gera um link de convite (72 horas) que a própria pessoa usa para criar a senha. Para logins da loja, o administrador também gera links de redefinição (24 horas) para entregar pessoalmente. Em contas que entram com e-mail, o nome não muda pela loja e o link vai só para o e-mail da pessoa; sem provedor de e-mail, a redefinição é feita pela plataforma (`account:create` com `ACCOUNT_RESET_EXISTING=true`) ou com um novo login da loja.
 - **Esqueci minha senha** (`/esqueci-senha`): resposta sempre igual, exista a conta ou não. O link chega por e-mail quando houver provedor; o login precisa ser um e-mail (contas criadas pela plataforma). Para funcionários criados pela loja, o administrador gera o link. Links têm uso único, guardados apenas como hash e entregues no fragmento da URL (`#token=`), que não aparece em registros do servidor. Redefinir encerra todas as sessões anteriores.
 - **Alterar a própria senha:** botão com ícone de chave no menu, para qualquer cargo. Encerra as outras sessões.
 - **Limites de tentativas** compartilhados entre os processos, no banco: login da loja (10 por conta e 50 por IP em 15 minutos), painel (5 e 20), segundo fator (5), pedidos de redefinição (3 por conta e 10 por IP). Atrás de proxy, configure `PDV_PROXIES_CONFIAVEIS`.
@@ -160,6 +160,8 @@ Os registros antigos mantêm IDs, datas, estoque e valores; operadores históric
 
 Vendas, pagamentos, troco, custos e caixa são calculados em centavos inteiros. As telas e APIs continuam em reais. Um banco v5 é atualizado por `npm run db:init`, com conferência de todos os valores; se houver divergência antiga, a atualização para e lista os registros.
 
+Valores digitados e importados seguem uma [regra única de leitura](docs/entrada-de-numeros.md): `1,5` e `1.5` valem o mesmo, e textos ambíguos como `1.500` são recusados em vez de adivinhados.
+
 - `npm run db:centavos:conferir`: mostra antes, sem alterar nada, o que bloquearia a atualização.
 - `npm run db:centavos:reverter -- --confirmar`: volta o banco para a v5, mantendo as vendas.
 
@@ -186,6 +188,7 @@ As sessões duram até 12 horas, podem ser revogadas e verificam vínculo/cargo/
 
 ```bash
 npm run test:pagamentos
+npm run test:entradas
 npm run test:tenancy
 npm run test:operational
 npm run test:plataforma

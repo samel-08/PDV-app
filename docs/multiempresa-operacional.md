@@ -101,6 +101,8 @@ As requisições da interface levam `X-PDV-Session`, vinculado à sessão carreg
 - A chave é única por empresa e associada ao hash da requisição. Repetir a mesma chave/corpo retorna a venda já registrada, sem nova baixa. Reusar a chave com outro corpo retorna conflito. A mesma chave em outra empresa não colide.
 - O contador da empresa é incrementado na transação da venda. Fechar/reabrir caixa não reinicia a numeração. Uma migração continua a numeração histórica.
 - Estoque é conferido e baixado na transação; quando estoque negativo é proibido, a atualização também exige saldo suficiente.
+- Gravar um saldo absoluto (edição do cadastro ou ajuste do tipo "definir valor") exige `estoqueAnterior`, o saldo que estava na tela. Com a linha travada, o servidor compara: se uma venda ou entrada mudou o saldo, responde 409 `ESTOQUE_ALTERADO` com o saldo atual e não grava nada. Entradas e saídas somam ao saldo atual e não precisam disso.
+- A importação de tabela no modo "atualizar" é a exceção: o estoque do arquivo substitui o saldo, com aviso na tela. Para manter o saldo, deixe a coluna sem mapear.
 - Caixa é validado dentro da transação da venda. Fechamento e movimentações também são transacionais; não se conclui uma venda nova num caixa já fechado.
 - Há um índice parcial para uma sessão aberta por empresa. Aberturas concorrentes não criam dois caixas abertos.
 - Em conflito, a operação pode ser recusada para nova tentativa. O teste da última unidade exige uma venda aceita e outra recusada, sem saldo negativo; isso não é uma garantia de capacidade/carga para produção.

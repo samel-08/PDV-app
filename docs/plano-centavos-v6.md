@@ -39,7 +39,8 @@ O sistema não tem recurso de desconto. Se for criado, deve usar o mesmo módulo
 5. **O histórico não é recalculado.** Cada valor gravado é convertido. O
    comprovante já impresso continua batendo com o banco.
 6. **Entrada:** no máximo duas casas. Texto ambíguo, como `1,005`, é recusado.
-   Planilhas aceitam mais casas e arredondam meio centavo para cima.
+   Planilhas aceitam mais casas e arredondam meio centavo para cima. A regra
+   completa está em [Como o sistema lê números](entrada-de-numeros.md).
 
 **Diferença em relação à v5:** só no meio centavo exato, em que o ponto
 flutuante às vezes arredondava para baixo. Em 200 mil cestas aleatórias, todas
@@ -105,6 +106,7 @@ Feita em 28/12/2026, com SQLite e PostgreSQL 17.6 local e descartável.
 | Verificação | Onde |
 | --- | --- |
 | Conversão, arredondamento e comparação com o cálculo antigo | `tests/dinheiro.test.ts` |
+| Quantidades, preços e planilhas (`.xlsx`, `.xls` e CSV) | `tests/entradas.test.ts` |
 | Migração v2 a v5 → v6 (SQLite) e v4/v5 → v6 (PostgreSQL) | `tests/operational/migration.test.ts`, `tests/postgres/instalador.test.ts` |
 | Valores-limite, bloqueio, aceite, gatilhos, rollback | `tests/operational/centavos.test.ts`, `tests/postgres/centavos.test.ts` |
 | Backup e restauração (`VACUUM INTO`; `pg_dump`/`pg_restore`) | Os mesmos arquivos |

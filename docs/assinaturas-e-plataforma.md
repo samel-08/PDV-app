@@ -56,7 +56,7 @@ Continuam liberados: login, consultas, relatórios, histórico, impressão de co
 ### Primeiro acesso
 
 ```bash
-npm run db:init        # atualiza o banco para a versão atual (backup automático antes)
+npm run db:init        # atualiza o banco (backup automático só no SQLite; no PostgreSQL, faça pg_dump antes)
 # preencha ADMIN_NAME, ADMIN_LOGIN e ADMIN_PASSWORD (12–256) no .env
 npm run admin:create
 ```
@@ -247,7 +247,7 @@ npm run test:e2e           # inclui plataforma.spec.ts (com verificação em dua
 - **E-mail sem provedor real:** avisos, convites e redefinição de senha usam a interface `ProvedorEmail`; só existe o simulado (fora de produção). WhatsApp não existe.
 - **E-mail pode repetir em caso de queda:** se o processo cair entre o envio e a gravação, a mensagem sai de novo, a menos que o provedor use a chave de idempotência.
 - **Sem cobrança automática:** a rotina agendada gera avisos, mas nada gera cobranças sozinho.
-- **Gestão do painel:** não há tela para bloquear empresa (`Empresa.status`), gerenciar outros super admins ou desativar planos. A senha dos funcionários é gerida pelo administrador da própria loja (tela Funcionários), não pelo painel.
+- **Gestão do painel:** não há tela para bloquear empresa (`Empresa.status`), gerenciar outros super admins ou desativar planos. A senha dos logins da loja é gerida pelo administrador dela (tela Funcionários), não pelo painel. A de contas com e-mail depende de um provedor de e-mail ou do terminal (`account:create`).
 - **Exportação:** só vendas. Produtos, estoque e movimentações de caixa ainda não têm exportação.
 - **Reprocessamento:** eventos de webhook com erro ficam registrados, sem botão para reprocessar.
 - **Auditoria:** consulta só pela empresa (últimos 50); não há busca global nem retenção definida.

@@ -33,7 +33,14 @@
 - [x] 5.3 Ensaio com o código da v5 num banco v6.
 - [ ] 5.4 Ensaio com cópia de base real, antes do primeiro cliente.
 
-## 6. Etapa seguinte (v7)
+## 6. Correções da revisão do PR
 
-- [ ] 6.1 Remover as colunas em reais e os gatilhos, depois de um ciclo estável.
-- [ ] 6.2 Implementar a rotação de chaves.
+- [x] 6.1 Regra única de leitura de números, em formulários e planilhas.
+- [x] 6.2 Quantidade do carrinho preservada como digitada.
+- [x] 6.3 Conflito de estoque detectado no cadastro e no ajuste.
+- [x] 6.4 Gestão de funcionários sem sinais de outras empresas.
+
+## 7. Etapa seguinte (v7)
+
+- [ ] 7.1 Remover as colunas em reais e os gatilhos, depois de um ciclo estável.
+- [ ] 7.2 Implementar a rotação de chaves.

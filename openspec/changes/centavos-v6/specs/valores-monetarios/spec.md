@@ -20,3 +20,22 @@ O sistema MUST recusar valores com mais de duas casas, negativos ou ambíguos.
 #### Scenario: Texto ambíguo
 - **WHEN** o operador digita `1,005`
 - **THEN** o valor é recusado
+
+### Requirement: Leitura única de números
+Quantidades, preços e estoques digitados ou importados MUST seguir a mesma regra de separadores, sem descartar nenhum. Texto que possa ser dois números MUST ser recusado com as duas leituras na mensagem.
+
+#### Scenario: Quantidade fracionária
+- **WHEN** o operador digita `1,5`, `1.5`, `0,500` ou `0.500`
+- **THEN** a quantidade é 1,5 ou 0,5
+
+#### Scenario: Quantidade ambígua
+- **WHEN** o operador digita `1.500`
+- **THEN** o campo pede para escrever 1,5 ou 1500, e a venda não fecha
+
+#### Scenario: Excel com separador de milhar
+- **WHEN** uma célula numérica guarda 1234,56 e mostra `1,234.56`
+- **THEN** o preço importado é R$ 1.234,56
+
+#### Scenario: Valor ilegível na planilha
+- **WHEN** o preço, o custo ou o estoque de uma linha não pode ser lido
+- **THEN** a linha é recusada com o motivo, e nenhum zero é gravado no lugar

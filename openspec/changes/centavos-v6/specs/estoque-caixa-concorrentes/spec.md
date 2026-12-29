@@ -7,6 +7,17 @@ Vendas e ajustes simultâneos MUST NOT perder movimentações nem vender além d
 - **WHEN** 12 vendas simultâneas disputam 5 unidades
 - **THEN** 5 são concluídas, 7 são recusadas e o saldo é zero
 
+### Requirement: Saldo absoluto sem apagar movimentações
+Gravar um saldo absoluto MUST informar o saldo lido e MUST ser recusado, sem alterar nada, se ele tiver mudado.
+
+#### Scenario: Cadastro aberto durante uma venda
+- **WHEN** o cadastro é aberto com saldo 10, uma venda baixa 2,5 e o cadastro envia saldo 12
+- **THEN** a resposta é 409 `ESTOQUE_ALTERADO` com o saldo 7,5, e o saldo continua 7,5
+
+#### Scenario: Só o preço muda
+- **WHEN** o mesmo cadastro envia só um preço novo depois da venda
+- **THEN** o preço é salvo e o saldo não muda
+
 ### Requirement: Finalização única
 Envios simultâneos com a mesma chave MUST gerar uma só venda.
 

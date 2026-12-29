@@ -11,6 +11,10 @@
 9. **Código da loja no login.** Derivado do id da empresa por hash. A alternativa, login único por empresa com seleção de loja na entrada, exigiria mudar a tela de login e todas as contas.
 10. **E-mail recusado como login novo.** Um e-mail é global: aceitá-lo obrigaria a revelar o conflito ou a fingir um cadastro. A recusa vale para qualquer e-mail, exista ou não.
 11. **Envio com reserva.** Uma linha por aviso e destinatário, com reserva de 10 minutos e chave de idempotência para o provedor.
+12. **Conflito pelo saldo lido, não por versão.** Toda venda atualiza `updatedAt`. Usá-lo como versão recusaria a troca de preço de um produto que está vendendo. Se o saldo voltou ao valor lido, gravar por cima não perde nada.
+13. **Quem criou o login decide quem cuida dele.** É a única regra que não precisa olhar outras empresas. Contar vínculos, como antes, revelava a resposta. O custo: em contas com e-mail, a loja não muda mais o nome nem vê o link de senha.
+14. **Login da loja só abre a própria loja.** Assim, definir a senha dele nunca dá acesso a outra empresa, mesmo com um vínculo criado à mão no banco.
+15. **Planilha ambígua é resolvida pela própria planilha.** Um `12,90` no arquivo mostra que `1.500` é milhar. Sem essa evidência, a linha é recusada.
 
 ## Riscos e limitações
 
