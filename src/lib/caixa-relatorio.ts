@@ -1,8 +1,10 @@
 import { prisma } from "@/lib/db";
 import { calcularSaldoSessao } from "@/lib/caixa-service";
+import { mediaCentavos, milesimos, reais } from "@/lib/dinheiro";
 
 const FORMAS = ["DINHEIRO", "PIX", "DEBITO", "CREDITO", "OUTROS"] as const;
 
+/** Valores em reais, prontos para a API; a soma é toda feita em centavos. */
 export type CaixaRelatorio = {
   sessaoId: string;
   abertoEm: Date;
@@ -22,10 +24,6 @@ export type CaixaRelatorio = {
   produtosMaisVendidos: { nome: string; codigo: string; quantidade: number; total: number }[];
 };
 
-function roundMoney(n: number): number {
-  return Math.round(n * 100) / 100;
-}
-
 function emptyTotaisPorForma(): Record<string, number> {
   return Object.fromEntries(FORMAS.map((f) => [f, 0]));
 }
@@ -37,10 +35,10 @@ export async function calcularRelatorioCaixa(sessaoId: string): Promise<CaixaRel
       id: true,
       abertoEm: true,
       fechadoEm: true,
-      valorInicial: true,
-      saldoFinalEsperado: true,
-      saldoFinalInformado: true,
-      diferenca: true,
+      valorInicialCentavos: true,
+      saldoFinalEsperadoCentavos: true,
+      saldoFinalInformadoCentavos: true,
+      diferencaCentavos: true,
     },
   });
   if (!sessao) return null;
@@ -50,15 +48,15 @@ export async function calcularRelatorioCaixa(sessaoId: string): Promise<CaixaRel
       where: { caixaSessaoId: sessaoId, status: "CONCLUIDA" },
       orderBy: { createdAt: "asc" },
       select: {
-        total: true,
-        troco: true,
+        totalCentavos: true,
+        trocoCentavos: true,
         formaPagamento: true,
-        pagamentos: { select: { formaPagamento: true, valor: true } },
+        pagamentos: { select: { formaPagamento: true, valorCentavos: true } },
         itens: {
           select: {
             produtoId: true,
             quantidade: true,
-            subtotal: true,
+            subtotalCentavos: true,
             produto: { select: { nome: true, codigo: true } },
           },
         },
@@ -66,7 +64,7 @@ export async function calcularRelatorioCaixa(sessaoId: string): Promise<CaixaRel
     }),
     prisma.movimentacaoCaixa.findMany({
       where: { caixaSessaoId: sessaoId },
-      select: { tipo: true, valor: true },
+      select: { tipo: true, valorCentavos: true },
     }),
   ]);
 
@@ -74,29 +72,29 @@ export async function calcularRelatorioCaixa(sessaoId: string): Promise<CaixaRel
   for (const venda of vendas) {
     if (venda.pagamentos.length > 0) {
       for (const p of venda.pagamentos) {
-        totaisPorForma[p.formaPagamento] = (totaisPorForma[p.formaPagamento] ?? 0) + p.valor;
+        totaisPorForma[p.formaPagamento] = (totaisPorForma[p.formaPagamento] ?? 0) + p.valorCentavos;
       }
-      totaisPorForma.DINHEIRO = (totaisPorForma.DINHEIRO ?? 0) - venda.troco;
+      totaisPorForma.DINHEIRO = (totaisPorForma.DINHEIRO ?? 0) - venda.trocoCentavos;
     } else {
-      totaisPorForma[venda.formaPagamento] = (totaisPorForma[venda.formaPagamento] ?? 0) + venda.total;
+      totaisPorForma[venda.formaPagamento] = (totaisPorForma[venda.formaPagamento] ?? 0) + venda.totalCentavos;
     }
   }
   for (const forma of Object.keys(totaisPorForma)) {
-    totaisPorForma[forma] = roundMoney(totaisPorForma[forma] ?? 0);
+    totaisPorForma[forma] = reais(totaisPorForma[forma] ?? 0);
   }
 
   let totalSangrias = 0;
   let totalReforcos = 0;
   for (const m of movimentacoes) {
-    if (m.tipo === "SANGRIA") totalSangrias += Math.abs(m.valor);
-    if (m.tipo === "REFORCO") totalReforcos += m.valor;
+    if (m.tipo === "SANGRIA") totalSangrias += Math.abs(m.valorCentavos);
+    if (m.tipo === "REFORCO") totalReforcos += m.valorCentavos;
   }
 
   const qtdVendas = vendas.length;
-  const totalVendido = vendas.reduce((a, v) => a + v.total, 0);
-  const ticketMedio = qtdVendas > 0 ? totalVendido / qtdVendas : 0;
-  const maiorVenda = qtdVendas > 0 ? Math.max(...vendas.map((v) => v.total)) : 0;
-  const menorVenda = qtdVendas > 0 ? Math.min(...vendas.map((v) => v.total)) : 0;
+  const totalVendido = vendas.reduce((a, v) => a + v.totalCentavos, 0);
+  const ticketMedio = mediaCentavos(totalVendido, qtdVendas);
+  const maiorVenda = vendas.reduce((a, v) => Math.max(a, v.totalCentavos), 0);
+  const menorVenda = vendas.reduce((a, v) => Math.min(a, v.totalCentavos), vendas[0]?.totalCentavos ?? 0);
 
   const produtoMap = new Map<string, { nome: string; codigo: string; quantidade: number; total: number }>();
   for (const venda of vendas) {
@@ -107,8 +105,8 @@ export async function calcularRelatorioCaixa(sessaoId: string): Promise<CaixaRel
         quantidade: 0,
         total: 0,
       };
-      current.quantidade += item.quantidade;
-      current.total += item.subtotal;
+      current.quantidade += milesimos(item.quantidade);
+      current.total += item.subtotalCentavos;
       produtoMap.set(item.produtoId, current);
     }
   }
@@ -119,20 +117,21 @@ export async function calcularRelatorioCaixa(sessaoId: string): Promise<CaixaRel
     sessaoId: sessao.id,
     abertoEm: sessao.abertoEm,
     fechadoEm: sessao.fechadoEm,
-    valorInicial: sessao.valorInicial,
-    totalVendido: roundMoney(totalVendido),
-    totalSangrias: roundMoney(totalSangrias),
-    totalReforcos: roundMoney(totalReforcos),
-    saldoEsperado: roundMoney(sessao.saldoFinalEsperado ?? saldoCalculado),
-    saldoInformado: sessao.saldoFinalInformado,
-    diferenca: sessao.diferenca,
+    valorInicial: reais(sessao.valorInicialCentavos),
+    totalVendido: reais(totalVendido),
+    totalSangrias: reais(totalSangrias),
+    totalReforcos: reais(totalReforcos),
+    saldoEsperado: reais(sessao.saldoFinalEsperadoCentavos ?? saldoCalculado),
+    saldoInformado:
+      sessao.saldoFinalInformadoCentavos === null ? null : reais(sessao.saldoFinalInformadoCentavos),
+    diferenca: sessao.diferencaCentavos === null ? null : reais(sessao.diferencaCentavos),
     totaisPorForma,
     qtdVendas,
-    ticketMedio: roundMoney(ticketMedio),
-    maiorVenda: roundMoney(maiorVenda),
-    menorVenda: roundMoney(menorVenda),
+    ticketMedio: reais(ticketMedio),
+    maiorVenda: reais(maiorVenda),
+    menorVenda: reais(menorVenda),
     produtosMaisVendidos: [...produtoMap.values()]
-      .map((p) => ({ ...p, quantidade: Math.round(p.quantidade * 1000) / 1000, total: roundMoney(p.total) }))
+      .map((p) => ({ ...p, quantidade: p.quantidade / 1000, total: reais(p.total) }))
       .sort((a, b) => b.total - a.total)
       .slice(0, 10),
   };

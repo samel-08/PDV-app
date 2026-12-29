@@ -9,7 +9,9 @@ As quatro partes da implementação são:
 3. Escopo obrigatório nas APIs/serviços e permissões por cargo.
 4. Verificação automatizada com empresas A/B, incluindo fluxos no navegador.
 
-Esta versão é uma base funcional em SQLite, com uma loja/caixa aberto por empresa e um vínculo ativo de empresa por usuário. PostgreSQL, hospedagem de produção, autosserviço de cadastro/recuperação de senha, filiais, assinaturas e emissão fiscal não fazem parte desta entrega. Impressão/leitor físicos e desempenho no notebook precisam de validação local.
+> Registro da primeira entrega. PostgreSQL, assinaturas e recuperação de senha vieram depois: veja [assinaturas e plataforma](assinaturas-e-plataforma.md), [PostgreSQL](postgresql-producao.md) e [recuperação de acesso](recuperacao-de-acesso.md).
+
+Aquela versão era uma base funcional em SQLite, com uma loja/caixa aberto por empresa e um vínculo ativo de empresa por usuário. PostgreSQL, hospedagem de produção, autosserviço de cadastro/recuperação de senha, filiais, assinaturas e emissão fiscal não faziam parte daquela entrega. Impressão/leitor físicos e desempenho no notebook precisam de validação local.
 
 ## Caminhos da implementação
 
@@ -66,7 +68,7 @@ Depois do ensaio, confira as contagens, histórico, estoque, caixa, valores e co
 
 Para criar um novo administrador ou funcionário, preencha `EMPRESA_ID`, `ACCOUNT_NAME`, `ACCOUNT_LOGIN`, `ACCOUNT_PASSWORD` e `ACCOUNT_ROLE` e execute `npm run account:create`. Para uma empresa nova, informe também `EMPRESA_NOME` e use administrador.
 
-Para redefinir a senha e reativar um login legado que já pertence à empresa, use explicitamente `ACCOUNT_RESET_EXISTING=true`. O comando atualiza o hash, reativa o vínculo e revoga as sessões anteriores. Volte a opção para `false` depois do uso. Sem essa opção, senhas e vínculos existentes são preservados. Login de outra empresa não é associado automaticamente.
+Para reativar um login legado que já pertence à empresa, use explicitamente `ACCOUNT_RESET_EXISTING=true` e informe o cargo atual em `ACCOUNT_ROLE`. O comando atualiza o hash, reativa a conta e o vínculo, cancela sessões e links pendentes e registra a auditoria. Ele recusa login inexistente e não muda nome nem cargo. Para senha esquecida, use a [recuperação de acesso](recuperacao-de-acesso.md). Volte a opção para `false` depois do uso. Sem essa opção, senhas e vínculos existentes são preservados. Login de outra empresa não é associado automaticamente.
 
 Guarde o ID da empresa retornado pelo provisionamento. Credenciais de ambiente não são comparadas diretamente no login: a conta precisa existir no banco. Não há interface pública de criação de empresas ou usuários nesta etapa.
 
@@ -87,7 +89,7 @@ Os testes comprovam o procedimento em fixtures, não garantem a condição de um
 - O login tem limitação compartilhada por conta no banco, numa janela de 15 minutos; hospedagem pública e proteção de tráfego serão avaliadas na implantação.
 - Escritas exigem `Origin` correto. Ferramentas HTTP de teste precisam enviar esse cabeçalho. `APP_ORIGIN` deve ser a origem pública exata quando existir proxy/domínio.
 - Logout revoga a sessão no servidor, além de expirar o cookie. Reutilizar o cookie antigo é recusado.
-- Login com vários vínculos ativos é recusado até existir uma seleção explícita; não há escolha automática da primeira loja.
+- Login com vários vínculos ativos é recusado até existir uma seleção explícita; não há escolha automática da primeira loja. Um login criado pela loja abre só a loja dele.
 
 ## Cache e abas
 
@@ -101,6 +103,10 @@ As requisições da interface levam `X-PDV-Session`, vinculado à sessão carreg
 - A chave é única por empresa e associada ao hash da requisição. Repetir a mesma chave/corpo retorna a venda já registrada, sem nova baixa. Reusar a chave com outro corpo retorna conflito. A mesma chave em outra empresa não colide.
 - O contador da empresa é incrementado na transação da venda. Fechar/reabrir caixa não reinicia a numeração. Uma migração continua a numeração histórica.
 - Estoque é conferido e baixado na transação; quando estoque negativo é proibido, a atualização também exige saldo suficiente.
+- Gravar um saldo absoluto (edição do cadastro ou ajuste do tipo "definir valor") exige `estoqueAnterior`, o saldo que estava na tela. Com a linha travada, o servidor compara: se uma venda ou entrada mudou o saldo, responde 409 `ESTOQUE_ALTERADO` com o saldo atual e não grava nada. Entradas e saídas somam ao saldo atual e não precisam disso.
+- A importação de tabela no modo "atualizar" é a exceção: o estoque do arquivo substitui o saldo, com aviso na tela. Para manter o saldo, deixe a coluna sem mapear.
+- A importação grava lotes de 25 linhas, na mesma fila (SQLite) e com a mesma ordem de travas (PostgreSQL) das vendas: as duas podem correr juntas. O relatório só conta o que foi confirmado no banco.
+- Com o banco ocupado além do limite, vendas, caixa, estoque e cadastros respondem 409 e não gravam nada. A importação responde 200 com as linhas que faltaram marcadas como erro, porque as anteriores já entraram.
 - Caixa é validado dentro da transação da venda. Fechamento e movimentações também são transacionais; não se conclui uma venda nova num caixa já fechado.
 - Há um índice parcial para uma sessão aberta por empresa. Aberturas concorrentes não criam dois caixas abertos.
 - Em conflito, a operação pode ser recusada para nova tentativa. O teste da última unidade exige uma venda aceita e outra recusada, sem saldo negativo; isso não é uma garantia de capacidade/carga para produção.
@@ -110,6 +116,7 @@ As requisições da interface levam `X-PDV-Session`, vinculado à sessão carreg
 ```bash
 npm ci
 npm run test:pagamentos
+npm run test:entradas
 npm run test:tenancy
 npm run test:operational
 npm run lint
@@ -124,6 +131,6 @@ Arquivos temporários, bancos, backups, credenciais locais e rastros não são v
 
 ## Evolução das migrações
 
-Os arquivos desta entrega descreviam a versão operacional 2. A versão 3 acrescenta somente `004_admin.sql` (`SessaoAdmin`) e a versão 4 acrescenta `005_pagamentos_usuarios.sql` (checkout/estorno da mensalidade, preço do plano e tokens de redefinição de senha); um banco v2 ou v3 publicado é atualizado por `db:init` com backup prévio, e qualquer outro marcador é recusado. A mesma versão 4 existe para PostgreSQL ([postgresql-producao.md](postgresql-producao.md)). O checksum normaliza CRLF, então checkouts Windows com `core.autocrlf` não falham mais. Não altere migrações/checksums de uma versão já instalada para forçar sua aceitação. Uma próxima mudança de schema precisa de uma nova migração, versão e testes de atualização; a aplicação deve continuar recusando versões incompatíveis.
+Os arquivos desta entrega descreviam a versão operacional 2. A versão 3 acrescenta somente `004_admin.sql` (`SessaoAdmin`) e a versão 4 acrescenta `005_pagamentos_usuarios.sql` (checkout/estorno da mensalidade, preço do plano e tokens de redefinição de senha); um banco v2 ou v3 publicado é atualizado por `db:init` com backup prévio, e qualquer outro marcador é recusado. A versão 5 acrescenta segurança e avisos, e a versão 6, os valores em centavos inteiros ([detalhes](plano-centavos-v6.md)). As versões 4 a 6 existem também para PostgreSQL ([postgresql-producao.md](postgresql-producao.md)). O checksum normaliza CRLF, então checkouts Windows com `core.autocrlf` não falham mais. Não altere migrações/checksums de uma versão já instalada para forçar sua aceitação. Uma próxima mudança de schema precisa de uma nova migração, versão e testes de atualização; a aplicação deve continuar recusando versões incompatíveis.
 
 O inventário `arquitetura-atual.md` é histórico e não descreve o estado operacional desta versão. O [plano SaaS](plano-evolucao-saas.md) continua como referência para PostgreSQL, assinatura e emissão fiscal, com os itens já implementados identificados no estado da entrega.

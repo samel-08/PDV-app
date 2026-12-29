@@ -1,5 +1,6 @@
 import { tenantRoute, MANAGERS } from "@/lib/tenant-route";
 import { NextResponse } from "next/server";
+import { emReais, reais } from "@/lib/dinheiro";
 import { prisma } from "@/lib/db";
 import { getCaixaAberto } from "@/lib/caixa-service";
 
@@ -51,19 +52,19 @@ export async function GET(req: Request) {
                   : []),
               ],
             },
-            select: { id: true, numero: true, total: true },
+            select: { id: true, numero: true, totalCentavos: true },
           })
         : [];
 
     const totalPorVendaId = new Map(
-      vendas.map((venda) => [venda.id, venda.total]),
+      vendas.map((venda) => [venda.id, venda.totalCentavos]),
     );
     const totalPorVendaNumero = new Map(
-      vendas.map((venda) => [venda.numero, venda.total]),
+      vendas.map((venda) => [venda.numero, venda.totalCentavos]),
     );
 
     function valorExibicaoMov(row: (typeof rows)[number]): number {
-      if (row.tipo !== "VENDA") return row.valor;
+      if (row.tipo !== "VENDA") return row.valorCentavos;
       if (row.referenciaVendaId) {
         const total = totalPorVendaId.get(row.referenciaVendaId);
         if (total != null) return total;
@@ -73,13 +74,13 @@ export async function GET(req: Request) {
         const total = totalPorVendaNumero.get(Number(match[1]));
         if (total != null) return total;
       }
-      return row.valor;
+      return row.valorCentavos;
     }
 
     return NextResponse.json({
       data: rows.map((row) => ({
-        ...row,
-        valorExibicao: valorExibicaoMov(row),
+        ...emReais(row),
+        valorExibicao: reais(valorExibicaoMov(row)),
       })),
       page,
       pageSize,

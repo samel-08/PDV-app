@@ -2,7 +2,8 @@ import { AccessError } from "@/lib/tenant-context";
 import { empresaId } from "@/lib/tenant-context";
 import { tenantRoute, MANAGERS } from "@/lib/tenant-route";
 import { NextResponse } from "next/server";
-import { prisma } from "@/lib/db";
+import { emReais, gravarCentavos } from "@/lib/dinheiro";
+import { bancoOcupado, transacaoOperacional } from "@/lib/transacao";
 import { MOV_TIPO, getCaixaAberto } from "@/lib/caixa-service";
 import { caixaAbrirSchema } from "@/lib/validators";
 
@@ -17,11 +18,11 @@ export async function POST(req: Request) {
           { status: 400 },
         );
       }
-      const sessao = await prisma.$transaction(async (tx) => {
+      const sessao = await transacaoOperacional(async (tx) => {
         const s = await tx.caixaSessao.create({
           data: {
             empresaId: empresaId(),
-            valorInicial: body.valorInicial,
+            ...gravarCentavos({ valorInicial: body.valorInicial }),
             status: "ABERTO",
           },
         });
@@ -30,14 +31,15 @@ export async function POST(req: Request) {
             empresaId: empresaId(),
             caixaSessaoId: s.id,
             tipo: MOV_TIPO.ABERTURA,
-            valor: body.valorInicial,
+            ...gravarCentavos({ valor: body.valorInicial }),
             descricao: "Abertura de caixa",
           },
         });
         return s;
       });
-      return NextResponse.json(sessao, { status: 201 });
+      return NextResponse.json(emReais(sessao), { status: 201 });
     } catch (e: unknown) {
+      if (bancoOcupado(e)) throw e; // tenantRoute responde 409, "tente novamente"
       const msg = e instanceof Error ? e.message : "Erro ao abrir caixa.";
       return NextResponse.json(
         { error: msg },

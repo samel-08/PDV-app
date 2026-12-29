@@ -11,6 +11,7 @@ import {
 } from "@/lib/auth-session";
 import { assertOrigin } from "@/lib/tenant-route";
 import { ipCliente } from "@/lib/ip-cliente";
+import { vinculosDoLogin } from "@/lib/plataforma/login-loja";
 import { LIMITES, registrarTentativa } from "@/lib/plataforma/limites";
 import { AccessError, CARGOS, type Cargo } from "@/lib/tenant-context";
 
@@ -20,6 +21,11 @@ const bodySchema = z.object({
   senha: z.string().min(1).max(256),
 });
 const dummyHash = hashPassword(randomUUID());
+const recusado = () =>
+  NextResponse.json(
+    { error: "Usuário ou senha inválidos, ou acesso indisponível." },
+    { status: 401, headers: { "Cache-Control": "no-store" } },
+  );
 export async function POST(req: Request) {
   try {
     assertOrigin(req);
@@ -42,39 +48,29 @@ export async function POST(req: Request) {
       );
     const user = await coreDb.usuario.findUnique({
       where: { email },
-      include: {
-        empresas: {
-          where: { ativo: true, empresa: { status: "ATIVA" } },
-          include: { empresa: true },
-          take: 2,
-        },
-      },
+      include: { empresas: { include: { empresa: true } } },
     });
+    const acessos = vinculosDoLogin(email, user?.empresas ?? []).filter(
+      (v) => v.ativo && v.empresa.status === "ATIVA",
+    );
     const correct = await verifyPassword(
       body.senha,
       user?.senhaHash ?? (await dummyHash),
     );
+    // Mais de um acesso ativo ainda não tem escolha de empresa. A resposta é a de
+    // qualquer recusa, para não revelar os vínculos; o motivo fica só no servidor.
+    if (correct && user && acessos.length > 1)
+      console.warn("Login recusado: conta com mais de um acesso ativo", user.id);
     if (
       !correct ||
       !user ||
       user.status !== "ATIVO" ||
-      user.empresas.length === 0 ||
-      !CARGOS.includes(user.empresas[0].cargo as Cargo)
+      acessos.length !== 1 ||
+      !CARGOS.includes(acessos[0].cargo as Cargo)
     ) {
-      return NextResponse.json(
-        { error: "Usuário ou senha inválidos, ou acesso indisponível." },
-        { status: 401, headers: { "Cache-Control": "no-store" } },
-      );
+      return recusado();
     }
-    if (user.empresas.length !== 1)
-      return NextResponse.json(
-        {
-          error:
-            "Esta conta exige seleção de empresa, ainda não disponível. Contate o administrador.",
-        },
-        { status: 409 },
-      );
-    const company = user.empresas[0];
+    const company = acessos[0];
     const sessaoId = randomUUID();
     const token = await createSessionJwt({
       usuarioId: user.id,
@@ -82,6 +78,18 @@ export async function POST(req: Request) {
       sessaoId,
     });
     await coreDb.$transaction([
+      // A senha conferida ainda é a atual? Uma redefinição que terminou durante a
+      // conferência encerrou as sessões: não abre outra com a senha antiga.
+      coreDb.usuario.update({
+        where: { id: user.id, senhaHash: user.senhaHash, status: "ATIVO" },
+        data: { updatedAt: now },
+      }),
+      // O mesmo para o acesso: um bloqueio que terminou agora não pode deixar sessão,
+      // que voltaria a valer na reativação.
+      coreDb.usuarioEmpresa.update({
+        where: { id: company.id, ativo: true },
+        data: { ativo: true },
+      }),
       coreDb.loginThrottle.deleteMany({ where: { id: regraConta.chave } }),
       coreDb.sessaoUsuario.deleteMany({
         where: { usuarioId: user.id, expiraEm: { lt: now } },
@@ -106,6 +114,7 @@ export async function POST(req: Request) {
     );
     return response;
   } catch (error) {
+    if ((error as { code?: string }).code === "P2025") return recusado();
     const status =
       error instanceof AccessError
         ? error.status

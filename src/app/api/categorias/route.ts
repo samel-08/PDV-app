@@ -3,6 +3,7 @@ import { empresaId } from "@/lib/tenant-context";
 import { tenantRoute, MANAGERS } from "@/lib/tenant-route";
 import { CARGOS } from "@/lib/tenant-context";
 import { NextResponse } from "next/server";
+import { bancoOcupado } from "@/lib/transacao";
 import { prisma } from "@/lib/db";
 import { categoriaCreateSchema } from "@/lib/validators";
 
@@ -25,6 +26,7 @@ export async function POST(req: Request) {
       });
       return NextResponse.json(c, { status: 201 });
     } catch (e: unknown) {
+      if (bancoOcupado(e)) throw e; // tenantRoute responde 409, "tente novamente"
       const msg = e instanceof Error ? e.message : "Erro ao criar categoria.";
       if (
         typeof e === "object" &&

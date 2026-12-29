@@ -1,4 +1,4 @@
-import { coreDb } from "@/lib/db-core";
+import { clienteOperacional } from "@/lib/db-core";
 import { AccessError, tenantContext } from "@/lib/tenant-context";
 const tenantModels = new Set([
   "Categoria",
@@ -61,7 +61,7 @@ function checkTenantData(value: unknown, tenant: string): void {
   }
 }
 /** Inclui transações; raw SQL, modelos globais e consultas sem contexto são recusados. */
-export const prisma = coreDb.$extends({
+export const prisma = clienteOperacional.$extends({
   name: "empresa-obrigatoria",
   query: {
     async $allOperations({ model, operation, args, query }) {

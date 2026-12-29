@@ -235,7 +235,7 @@ export default function DashboardPage() {
             {estoqueBaixo.data!.data.slice(0, 8).map((p) => (
               <div key={p.id} className="flex justify-between text-xs text-amber-800 dark:text-amber-200">
                 <span>{p.nome}</span>
-                <span className="font-semibold tabular-nums">{p.estoqueAtual} / mín: {p.estoqueMinimo}</span>
+                <span className="font-semibold tabular-nums">{formatQty(p.estoqueAtual)} / mín: {formatQty(p.estoqueMinimo)}</span>
               </div>
             ))}
             {estoqueBaixo.data!.total > 8 && (

@@ -21,7 +21,7 @@ export function candidatosCodigoProduto(cfg: ConfigBalancaDTO, digits: string): 
   return [...new Set([raw, trimmed])];
 }
 
-export function quantidadeDoSegmento(cfg: ConfigBalancaDTO, digits: string, precoVenda: number): number | null {
+export function quantidadeDoSegmento(cfg: ConfigBalancaDTO, digits: string, precoVendaCentavos: number): number | null {
   const pesoValorRaw = sliceDigits(digits, cfg.pesoValorInicio, cfg.pesoValorFim);
   if (!/^\d+$/.test(pesoValorRaw)) return null;
   const intPart = parseInt(pesoValorRaw, 10);
@@ -34,8 +34,9 @@ export function quantidadeDoSegmento(cfg: ConfigBalancaDTO, digits: string, prec
     return Math.round(valorInterpretado * 1000) / 1000;
   }
 
-  if (valorInterpretado <= 0 || precoVenda <= 0) return null;
-  const q = valorInterpretado / precoVenda;
+  // Etiqueta com valor: a quantidade é deduzida do preço, em três casas.
+  if (valorInterpretado <= 0 || precoVendaCentavos <= 0) return null;
+  const q = (valorInterpretado * 100) / precoVendaCentavos;
   if (!Number.isFinite(q) || q <= 0) return null;
   return Math.round(q * 1000) / 1000;
 }

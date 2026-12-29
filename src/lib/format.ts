@@ -13,24 +13,12 @@ export function formatBRL(value: number): string {
   return br.format(value);
 }
 
-/** Valor inteiro em centavos (mensalidade) exibido em reais. */
+/** Valor inteiro em centavos exibido em reais. */
 export function formatarCentavos(centavos: number): string {
   return br.format(centavos / 100);
 }
 
-/**
- * "89,90" | "89.9" | "1.234,56" → 8990 centavos, sem passar por float binário
- * no arredondamento. Retorna NaN para texto inválido.
- */
-export function reaisParaCentavos(texto: string): number {
-  const limpo = texto.trim().replace(/^R\$\s*/, "");
-  const normal = /,\d{1,2}$/.test(limpo)
-    ? limpo.replace(/\./g, "").replace(",", ".")
-    : limpo.replace(/,/g, "");
-  const m = /^(\d{1,7})(?:\.(\d{1,2}))?$/.exec(normal);
-  if (!m) return Number.NaN;
-  return Number(m[1]) * 100 + Number((m[2] ?? "0").padEnd(2, "0"));
-}
+export { reaisParaCentavos } from "@/lib/dinheiro";
 
 /** Quantidade na venda (pode ser fracionada, ex.: kg). */
 export function formatQty(value: number): string {
@@ -43,17 +31,6 @@ export function formatQty(value: number): string {
     minimumFractionDigits: 0,
     maximumFractionDigits: 3,
   }).format(rounded);
-}
-
-export function parseMoneyInput(raw: string): number {
-  const n = Number(
-    String(raw)
-      .replace(/\s/g, "")
-      .replace("R$", "")
-      .replace(/\./g, "")
-      .replace(",", ".")
-  );
-  return Number.isFinite(n) ? n : 0;
 }
 
 export function formatDateTime(d: Date | string): string {

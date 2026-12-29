@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
-import { prisma } from "@/lib/db";
+import { gravarCentavos, LIMITE_CENTAVOS } from "@/lib/dinheiro";
+import { transacaoOperacional } from "@/lib/transacao";
 import { empresaId, tenantContext, AccessError } from "@/lib/tenant-context";
 import { MANAGERS, tenantRoute } from "@/lib/tenant-route";
 import { caixaFecharSchema } from "@/lib/validators";
@@ -8,7 +9,7 @@ import { travarCaixaAberto } from "@/lib/caixa-service";
 export async function POST(req: Request) {
   return tenantRoute(req, MANAGERS, async () => {
     const parsed = caixaFecharSchema.parse(await req.json());
-    const id = await prisma.$transaction(async (tx) => {
+    const id = await transacaoOperacional(async (tx) => {
       const session = await tx.caixaSessao.findFirst({
         where: { status: "ABERTO" },
       });
@@ -18,9 +19,11 @@ export async function POST(req: Request) {
       await travarCaixaAberto(tx, session.id);
       const sum = await tx.movimentacaoCaixa.aggregate({
         where: { caixaSessaoId: session.id },
-        _sum: { valor: true },
+        _sum: { valorCentavos: true },
       });
-      const expected = Math.round((sum._sum.valor ?? 0) * 100) / 100;
+      const expected = sum._sum.valorCentavos ?? 0;
+      if (Math.abs(expected) > LIMITE_CENTAVOS)
+        throw new AccessError("O saldo do caixa passou do limite. Registre uma sangria antes de fechar.", 409);
       const informed = parsed.saldoInformado ?? null;
       await tx.movimentacaoCaixa.create({
         data: {
@@ -28,7 +31,7 @@ export async function POST(req: Request) {
           operadorId: tenantContext().usuarioId,
           caixaSessaoId: session.id,
           tipo: "FECHAMENTO",
-          valor: 0,
+          ...gravarCentavos({ valor: 0 }),
           descricao: "Fechamento de caixa",
         },
       });
@@ -37,12 +40,11 @@ export async function POST(req: Request) {
         data: {
           status: "FECHADO",
           fechadoEm: new Date(),
-          saldoFinalEsperado: expected,
-          saldoFinalInformado: informed,
-          diferenca:
-            informed === null
-              ? null
-              : Math.round((informed - expected) * 100) / 100,
+          ...gravarCentavos({
+            saldoFinalEsperado: expected,
+            saldoFinalInformado: informed,
+            diferenca: informed === null ? null : informed - expected,
+          }),
         },
       });
       return session.id;

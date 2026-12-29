@@ -24,7 +24,7 @@ export function periodoHorarios(inicio: string, fim: string) {
   return { gte: new Date(primeiro - diaMs), lt: new Date(ultimo + 2 * diaMs) };
 }
 
-export function agregarHorarios(vendas: { createdAt: Date; total: number }[], inicio: string, fim: string) {
+export function agregarHorarios(vendas: { createdAt: Date; totalCentavos: number }[], inicio: string, fim: string) {
   const horarios = Array.from({ length: 24 }, (_, hora) => ({
     hora, faixa: `${String(hora).padStart(2, "0")}h–${String(hora).padStart(2, "0")}h59`,
     quantidade: 0, total: 0,
@@ -35,7 +35,7 @@ export function agregarHorarios(vendas: { createdAt: Date; total: number }[], in
     if (dia < inicio || dia > fim) continue;
     const hora = Number(formato.formatToParts(venda.createdAt).find(p => p.type === "hour")!.value);
     horarios[hora].quantidade++;
-    centavos[hora] += Math.round(venda.total * 100);
+    centavos[hora] += venda.totalCentavos;
   }
   for (const linha of horarios) linha.total = centavos[linha.hora] / 100;
   const maiorQuantidade = Math.max(...horarios.map(h => h.quantidade));

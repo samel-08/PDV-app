@@ -36,6 +36,8 @@ const hash = (texto) => createHash("sha256").update(lf(texto)).digest("hex");
 const MIGRACOES = [
   { versao: 4, arquivo: "0001_v4.sql" },
   { versao: 5, arquivo: "0002_v5.sql" },
+  { versao: 6, arquivo: "0003_v6.sql" },
+  { versao: 6, arquivo: "0004_v6_envios.sql" },
 ];
 
 function manifestoEsperado(schemaGerado) {

@@ -3,38 +3,44 @@ import { empresaId } from "@/lib/tenant-context";
 import { tenantRoute, MANAGERS } from "@/lib/tenant-route";
 import { NextResponse } from "next/server";
 import type { Prisma } from "@prisma/client";
+import {
+  conferirSaldoLido,
+  detalhesDoConflito,
+  movimentarSaldo,
+  travarProduto,
+} from "@/lib/estoque-service";
 import { prisma } from "@/lib/db";
-import { ajusteEstoqueSchema } from "@/lib/validators";
+import { bancoOcupado, transacaoOperacional } from "@/lib/transacao";
+import { ajusteEstoqueSchema, mensagemDeErro } from "@/lib/validators";
 import { contemTexto } from "@/lib/db-provedor";
 
 export async function POST(req: Request) {
   return tenantRoute(req, MANAGERS, async () => {
     try {
       const body = ajusteEstoqueSchema.parse(await req.json());
-      const { produtoId, tipo, quantidade, motivo } = body;
+      const { produtoId, tipo, quantidade, motivo, estoqueAnterior } = body;
 
-      const novoEstoque = await prisma.$transaction(async (tx) => {
+      const novoEstoque = await transacaoOperacional(async (tx) => {
+        await travarProduto(tx, produtoId);
         const produto = await tx.produto.findUnique({
           where: { id: produtoId },
         });
         if (!produto) throw new AccessError("Produto não encontrado.", 404);
+        // Entrada e saída somam ao saldo atual; só o valor absoluto pode apagar vendas.
+        if (tipo === "AJUSTE") conferirSaldoLido(produto, estoqueAnterior);
         const config = await tx.configSistema.findUniqueOrThrow({
           where: { empresaId: empresaId() },
         });
-        const target =
+        const target = await movimentarSaldo(
+          tx,
+          produto,
           tipo === "AJUSTE"
-            ? quantidade
-            : Math.round(
-                (produto.estoqueAtual +
-                  (tipo === "ENTRADA" ? quantidade : -quantidade)) *
-                  1000,
-              ) / 1000;
-        if (!config.permitirEstoqueNegativo && target < 0)
-          throw new AccessError("Estoque insuficiente.", 409);
-        await tx.produto.update({
-          where: { id: produtoId },
-          data: { estoqueAtual: target },
-        });
+            ? quantidade - produto.estoqueAtual
+            : tipo === "ENTRADA"
+              ? quantidade
+              : -quantidade,
+          config.permitirEstoqueNegativo,
+        );
         await tx.movimentacaoEstoque.create({
           data: { empresaId: empresaId(), produtoId, tipo, quantidade, motivo },
         });
@@ -43,9 +49,9 @@ export async function POST(req: Request) {
 
       return NextResponse.json({ ok: true, estoqueAtual: novoEstoque });
     } catch (e: unknown) {
-      const msg = e instanceof Error ? e.message : "Erro no ajuste de estoque.";
+      if (bancoOcupado(e)) throw e; // tenantRoute responde 409, "tente novamente"
       return NextResponse.json(
-        { error: msg },
+        { error: mensagemDeErro(e, "Erro no ajuste de estoque."), ...detalhesDoConflito(e) },
         { status: e instanceof AccessError ? e.status : 400 },
       );
     }

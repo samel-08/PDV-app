@@ -36,6 +36,9 @@ export const LIMITES = {
   ],
   usarLinkSenha: (ip: string | null) =>
     ip ? [{ chave: chaveLimite("link-ip", ip), maximo: 30, janelaMs: QUINZE_MIN }] : [],
+  gerarLinkSenha: (empresaId: string, vinculoId: string) => [
+    { chave: chaveLimite("gerar-link", `${empresaId}:${vinculoId}`), maximo: 10, janelaMs: QUINZE_MIN },
+  ],
   trocarSenha: (usuarioId: string) => [
     { chave: chaveLimite("troca", usuarioId), maximo: 5, janelaMs: QUINZE_MIN },
   ],

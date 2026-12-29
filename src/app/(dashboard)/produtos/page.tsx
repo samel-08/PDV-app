@@ -5,8 +5,16 @@ import { AlertTriangle, Package, Pencil, Plus, Search, Tag, Trash2 } from "lucid
 import { useEffect, useMemo, useState } from "react";
 import { Modal } from "@/components/modal";
 import { useToast } from "@/contexts/toast-context";
-import { formatBRL, labelUnidadeMedida } from "@/lib/format";
-import { margemFromPrecos } from "@/lib/produto-precos";
+import {
+  centavosDeNumero,
+  centavosParaCampo,
+  precoPorMarkup,
+  reaisParaCentavos,
+  valorDoCampo,
+} from "@/lib/dinheiro";
+import { formatarCentavos, formatBRL, formatQty, labelUnidadeMedida } from "@/lib/format";
+import { lerQuantidade, quantidadeParaCampo } from "@/lib/numero";
+import { margemFromPrecos, markupFromPrecos } from "@/lib/produto-precos";
 import type { UnidadeMedida } from "@/lib/validators";
 
 type Categoria = { id: string; nome: string };
@@ -45,17 +53,36 @@ function useDebounced<T>(value: T, delay: number) {
   return v;
 }
 
-function parseBR(raw: string): number {
-  const n = Number(String(raw).replace(/\./g, "").replace(",", "."));
-  return Number.isFinite(n) ? n : 0;
-}
+/** Centavos do campo de preço; texto incompleto ou inválido conta como zero na prévia. */
+const centavosDoCampo = (texto: string) => reaisParaCentavos(texto) || 0;
 
-function roundMoney(n: number): number {
-  return Math.round(n * 100) / 100;
+function quantidadeDoCampo(texto: string): number {
+  if (!texto.trim()) return 0;
+  const { valor, erro } = lerQuantidade(texto);
+  if (erro !== null) throw new Error(erro);
+  return valor;
 }
 
 function formatPct(n: number): string {
   return new Intl.NumberFormat("pt-BR", { maximumFractionDigits: 2 }).format(n);
+}
+
+const estoqueDoCadastro = (p: Produto) => quantidadeParaCampo(p.estoqueAtual ?? 0);
+
+/** O saldo mudou depois que a tela foi aberta; traz o saldo atual para ela se corrigir. */
+class EstoqueAlterado extends Error {
+  constructor(
+    message: string,
+    readonly estoqueAtual: number,
+  ) {
+    super(message);
+  }
+}
+async function lerResposta(r: Response, padrao: string) {
+  const j = await r.json().catch(() => ({}));
+  if (r.ok) return j;
+  if (j.codigo === "ESTOQUE_ALTERADO") throw new EstoqueAlterado(j.error, j.estoqueAtual);
+  throw new Error(j.error ?? padrao);
 }
 
 export default function ProdutosPage() {
@@ -152,29 +179,38 @@ export default function ProdutosPage() {
         body: JSON.stringify({
           produtoId: ajusteProduto!.id,
           tipo: ajusteTipo,
-          quantidade: parseBR(ajusteQtd),
+          quantidade: quantidadeDoCampo(ajusteQtd),
           motivo: ajusteMotivo,
+          estoqueAnterior: ajusteProduto!.estoqueAtual,
         }),
       });
-      const j = await r.json().catch(() => ({}));
-      if (!r.ok) throw new Error(j.error ?? "Erro no ajuste");
-      return j;
+      return lerResposta(r, "Erro no ajuste");
     },
     onSuccess: async () => {
       toast.push("success", "Estoque ajustado.");
       setAjusteOpen(false);
       await qc.invalidateQueries({ queryKey: ["produtos"] });
     },
-    onError: (e: Error) => toast.push("error", e.message),
+    onError: (e: Error) => {
+      toast.push("error", e.message);
+      if (!(e instanceof EstoqueAlterado)) return;
+      setAjusteProduto((p) => p && { ...p, estoqueAtual: e.estoqueAtual });
+      setAjusteQtd("");
+      void qc.invalidateQueries({ queryKey: ["produtos"] });
+    },
   });
 
   function atualizarMarkupAPartirDaVenda(vendaStr: string) {
-    const c = parseBR(precoCusto);
-    const ve = parseBR(vendaStr);
-    if (c > 0 && ve >= 0) {
-      const mk = (ve / c - 1) * 100;
-      setMarkupStr(String(roundMoney(mk)).replace(".", ","));
-    }
+    const custo = centavosDoCampo(precoCusto);
+    if (custo > 0)
+      setMarkupStr(String(markupFromPrecos(custo, centavosDoCampo(vendaStr))).replace(".", ","));
+  }
+
+  function atualizarVendaPeloMarkup(custoStr: string, markup: string) {
+    const custo = centavosDoCampo(custoStr);
+    const { valor: percentual } = lerQuantidade(markup);
+    if (custo > 0 && percentual !== null)
+      setPrecoVenda(centavosParaCampo(Math.max(0, precoPorMarkup(custo, percentual))));
   }
 
   const openCreate = () => {
@@ -200,12 +236,12 @@ export default function ProdutosPage() {
     setCodigo(p.codigo);
     setUnidadeMedida((p.unidadeMedida as UnidadeMedida) || "UN");
     setCategoriaId(p.categoriaId ?? "");
-    setPrecoCusto(String(p.precoCusto).replace(".", ","));
-    setPrecoVenda(String(p.precoVenda).replace(".", ","));
+    setPrecoCusto(centavosParaCampo(centavosDeNumero(p.precoCusto)));
+    setPrecoVenda(centavosParaCampo(centavosDeNumero(p.precoVenda)));
     setMarkupStr(String(p.markupPercent ?? 0).replace(".", ","));
     setAtivoForm(p.ativo);
-    setEstoqueAtual(String(p.estoqueAtual ?? 0).replace(".", ","));
-    setEstoqueMinimo(String(p.estoqueMinimo ?? 0).replace(".", ","));
+    setEstoqueAtual(estoqueDoCadastro(p));
+    setEstoqueMinimo(quantidadeParaCampo(p.estoqueMinimo ?? 0));
     setFormOpen(true);
   };
 
@@ -222,12 +258,18 @@ export default function ProdutosPage() {
       const payload = {
         nome,
         codigo,
-        precoCusto: parseBR(precoCusto),
-        precoVenda: parseBR(precoVenda),
-        markupPercent: parseBR(markupStr),
+        precoCusto: valorDoCampo(precoCusto),
+        precoVenda: valorDoCampo(precoVenda),
         unidadeMedida,
-        estoqueAtual: parseBR(estoqueAtual),
-        estoqueMinimo: parseBR(estoqueMinimo),
+        // Sem mudança no campo, o saldo não é enviado: uma venda feita com o
+        // cadastro aberto não pode ser desfeita ao salvar.
+        ...(editing && estoqueAtual === estoqueDoCadastro(editing)
+          ? {}
+          : {
+              estoqueAtual: quantidadeDoCampo(estoqueAtual),
+              ...(editing ? { estoqueAnterior: editing.estoqueAtual } : {}),
+            }),
+        estoqueMinimo: quantidadeDoCampo(estoqueMinimo),
         categoriaId: categoriaId ? categoriaId : null,
         ativo: ativoForm,
       };
@@ -237,9 +279,7 @@ export default function ProdutosPage() {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(payload),
         });
-        const j = await r.json().catch(() => ({}));
-        if (!r.ok) throw new Error(j.error ?? "Erro ao atualizar");
-        return j;
+        return lerResposta(r, "Erro ao atualizar");
       }
       const r = await fetch("/api/produtos", {
         method: "POST",
@@ -256,7 +296,16 @@ export default function ProdutosPage() {
       await qc.invalidateQueries({ queryKey: ["produtos"] });
       await qc.invalidateQueries({ queryKey: ["dashboard"] });
     },
-    onError: (e: Error) => toast.push("error", e.message),
+    onError: (e: Error) => {
+      toast.push("error", e.message);
+      if (!(e instanceof EstoqueAlterado) || !editing) return;
+      // O campo volta para o saldo atual: salvar de novo sem conferir não o altera.
+      const atual = { ...editing, estoqueAtual: e.estoqueAtual };
+      setEditing(atual);
+      setEstoqueAtual(estoqueDoCadastro(atual));
+      setTab("estoque");
+      void qc.invalidateQueries({ queryKey: ["produtos"] });
+    },
   });
 
   const deleteMutation = useMutation({
@@ -365,7 +414,7 @@ export default function ProdutosPage() {
                       <td className="px-3 py-3">
                         <div className="flex items-center gap-1">
                           <span className={`tabular-nums ${estoqueBaixo ? "font-semibold text-amber-700 dark:text-amber-300" : ""}`}>
-                            {p.estoqueAtual}
+                            {formatQty(p.estoqueAtual)}
                           </span>
                           {estoqueBaixo && (
                             <span className="inline-flex items-center gap-0.5 rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 dark:bg-amber-900/40 dark:text-amber-200">
@@ -374,7 +423,7 @@ export default function ProdutosPage() {
                             </span>
                           )}
                         </div>
-                        <div className="text-[10px] text-zinc-500">mín: {p.estoqueMinimo}</div>
+                        <div className="text-[10px] text-zinc-500">mín: {formatQty(p.estoqueMinimo)}</div>
                       </td>
                       <td className="px-3 py-3">
                         <span className={p.ativo ? "rounded-full bg-emerald-50 px-2 py-1 text-xs font-semibold text-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-200" : "rounded-full bg-zinc-100 px-2 py-1 text-xs font-semibold text-zinc-700 dark:bg-zinc-900 dark:text-zinc-300"}>
@@ -458,11 +507,11 @@ export default function ProdutosPage() {
             </>
           ) : tab === "precos" ? (
             <>
-              <div><label className="text-xs font-medium text-zinc-600 dark:text-zinc-400">Preço de custo (R$)</label><input value={precoCusto} onChange={(e) => { const v = e.target.value; setPrecoCusto(v); const c = parseBR(v); const m = parseBR(markupStr); if (c > 0 && Number.isFinite(m)) { setPrecoVenda(String(roundMoney(c * (1 + m / 100))).replace(".", ",")); } }} inputMode="decimal" className="mt-1 w-full rounded-xl border border-zinc-200 bg-white px-3 py-2.5 text-sm dark:border-zinc-800 dark:bg-zinc-950" /></div>
-              <div><label className="text-xs font-medium text-zinc-600 dark:text-zinc-400">Markup sobre o custo (%)</label><input value={markupStr} onChange={(e) => { setMarkupStr(e.target.value); const c = parseBR(precoCusto); const m = parseBR(e.target.value); if (c > 0 && Number.isFinite(m)) { setPrecoVenda(String(roundMoney(c * (1 + m / 100))).replace(".", ",")); } }} inputMode="decimal" className="mt-1 w-full rounded-xl border border-zinc-200 bg-white px-3 py-2.5 text-sm dark:border-zinc-800 dark:bg-zinc-950" /><p className="mt-1 text-xs text-zinc-500">Altere o markup para recalcular o preço de venda, ou ajuste o preço abaixo.</p></div>
+              <div><label className="text-xs font-medium text-zinc-600 dark:text-zinc-400">Preço de custo (R$)</label><input value={precoCusto} onChange={(e) => { setPrecoCusto(e.target.value); atualizarVendaPeloMarkup(e.target.value, markupStr); }} inputMode="decimal" className="mt-1 w-full rounded-xl border border-zinc-200 bg-white px-3 py-2.5 text-sm dark:border-zinc-800 dark:bg-zinc-950" /></div>
+              <div><label className="text-xs font-medium text-zinc-600 dark:text-zinc-400">Markup sobre o custo (%)</label><input value={markupStr} onChange={(e) => { setMarkupStr(e.target.value); atualizarVendaPeloMarkup(precoCusto, e.target.value); }} inputMode="decimal" className="mt-1 w-full rounded-xl border border-zinc-200 bg-white px-3 py-2.5 text-sm dark:border-zinc-800 dark:bg-zinc-950" /><p className="mt-1 text-xs text-zinc-500">Altere o markup para recalcular o preço de venda, ou ajuste o preço abaixo.</p></div>
               <div><label className="text-xs font-medium text-zinc-600 dark:text-zinc-400">Preço de venda (R$)</label><input value={precoVenda} onChange={(e) => { setPrecoVenda(e.target.value); atualizarMarkupAPartirDaVenda(e.target.value); }} inputMode="decimal" className="mt-1 w-full rounded-xl border border-zinc-200 bg-white px-3 py-2.5 text-sm dark:border-zinc-800 dark:bg-zinc-950" /></div>
-              <div className="rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2 text-xs text-zinc-700 dark:border-zinc-800 dark:bg-zinc-900/40 dark:text-zinc-300">Lucro bruto unitário estimado: <span className="font-semibold">{formatBRL(roundMoney(parseBR(precoVenda) - parseBR(precoCusto)))}</span></div>
-              <div className="rounded-xl border border-zinc-200 px-3 py-2 text-xs dark:border-zinc-800">Margem bruta: <strong>{margemFromPrecos(parseBR(precoCusto), parseBR(precoVenda)) == null ? "Informe custo e venda maiores que zero" : `${formatPct(margemFromPrecos(parseBR(precoCusto), parseBR(precoVenda))!)}%`}</strong><p className="mt-1 text-zinc-500">Sobre o preço de venda, sem taxas, impostos ou despesas. Valores negativos indicam prejuízo bruto.</p></div>
+              <div className="rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2 text-xs text-zinc-700 dark:border-zinc-800 dark:bg-zinc-900/40 dark:text-zinc-300">Lucro bruto unitário estimado: <span className="font-semibold">{formatarCentavos(centavosDoCampo(precoVenda) - centavosDoCampo(precoCusto))}</span></div>
+              <div className="rounded-xl border border-zinc-200 px-3 py-2 text-xs dark:border-zinc-800">Margem bruta: <strong>{margemFromPrecos(centavosDoCampo(precoCusto), centavosDoCampo(precoVenda)) == null ? "Informe custo e venda maiores que zero" : `${formatPct(margemFromPrecos(centavosDoCampo(precoCusto), centavosDoCampo(precoVenda))!)}%`}</strong><p className="mt-1 text-zinc-500">Sobre o preço de venda, sem taxas, impostos ou despesas. Valores negativos indicam prejuízo bruto.</p></div>
             </>
           ) : (
             <>
@@ -478,7 +527,7 @@ export default function ProdutosPage() {
         <div className="space-y-3">
           {ajusteProduto && (
             <div className="rounded-lg border border-zinc-200 px-3 py-2 text-xs dark:border-zinc-800">
-              Estoque atual: <span className="font-semibold">{ajusteProduto.estoqueAtual}</span>
+              Estoque atual: <span className="font-semibold">{formatQty(ajusteProduto.estoqueAtual)}</span>
             </div>
           )}
           <div>

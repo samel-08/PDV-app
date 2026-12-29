@@ -1,5 +1,5 @@
 /**
- * Transferência de um banco SQLite do PDV (schema v4) para um PostgreSQL recém
+ * Transferência de um banco SQLite do PDV (mesma versão de schema) para um PostgreSQL recém
  * instalado (npm run db:init com DATABASE_URL PostgreSQL).
  *
  * Segurança:
@@ -15,6 +15,7 @@
  */
 import { DatabaseSync } from "node:sqlite";
 import { Prisma, type PrismaClient } from "@prisma/client";
+import { CAMPOS_MONETARIOS } from "./centavos";
 import { SCHEMA_VERSION } from "./migrate";
 import { versaoPostgres } from "./postgres";
 
@@ -26,28 +27,15 @@ export const NAO_COPIADAS = new Set([
   "TokenRedefinicaoSenha",
 ]);
 
-/** Campos monetários conferidos na reconciliação (soma por empresa). */
-const SOMAS: { tabela: string; campo: string }[] = [
-  { tabela: "Venda", campo: "total" },
-  { tabela: "PagamentoVenda", campo: "valor" },
-  { tabela: "MovimentacaoCaixa", campo: "valor" },
-  { tabela: "CobrancaLicenca", campo: "valor" },
-];
+/** Todas as colunas em centavos são conferidas na reconciliação (soma por empresa). */
+const SOMAS: { tabela: string; campo: string }[] = Object.entries(CAMPOS_MONETARIOS).flatMap(
+  ([tabela, campos]) => Object.keys(campos).map((campo) => ({ tabela, campo: `${campo}Centavos` })),
+);
 
-/** Campos em reais (Float) que deveriam estar sempre em centavos exatos. */
-const MONETARIOS: Record<string, string[]> = {
-  Produto: ["precoCusto", "precoVenda"],
-  CaixaSessao: [
-    "valorInicial",
-    "saldoFinalEsperado",
-    "saldoFinalInformado",
-    "diferenca",
-  ],
-  Venda: ["total", "valorRecebido", "troco"],
-  ItensVenda: ["precoUnitario", "precoCustoSnapshot", "subtotal"],
-  PagamentoVenda: ["valor"],
-  MovimentacaoCaixa: ["valor"],
-};
+/** Colunas legadas em reais que deveriam estar em centavos exatos. */
+const MONETARIOS: Record<string, string[]> = Object.fromEntries(
+  Object.entries(CAMPOS_MONETARIOS).map(([tabela, campos]) => [tabela, Object.keys(campos)]),
+);
 
 type Campo = Prisma.DMMF.Field;
 type Modelo = Prisma.DMMF.Model;
@@ -239,14 +227,12 @@ async function reconciliar(
         `Reconciliação: ${tabela} tem ${linhas} linha(s) na origem e ${destino} no destino.`,
       );
   }
-  for (const { tabela, campo } of SOMAS) {
+  const conferirSoma = async (tabela: string, campo: string, sqlite: string, postgres: string) => {
     const origem = fonte
-      .prepare(
-        `SELECT "empresaId" AS e, SUM(ROUND("${campo}" * 100)) AS c FROM "${tabela}" GROUP BY "empresaId"`,
-      )
+      .prepare(`SELECT "empresaId" AS e, SUM(${sqlite}) AS c FROM "${tabela}" GROUP BY "empresaId"`)
       .all() as { e: string; c: number | null }[];
     const destino = await tx.$queryRawUnsafe<{ e: string; c: string | null }[]>(
-      `SELECT "empresaId" AS e, SUM(ROUND("${campo}"::numeric * 100))::text AS c FROM "${tabela}" GROUP BY "empresaId"`,
+      `SELECT "empresaId" AS e, SUM(${postgres})::text AS c FROM "${tabela}" GROUP BY "empresaId"`,
     );
     const mapa = new Map(destino.map((d) => [d.e, Number(d.c ?? 0)]));
     for (const linha of origem)
@@ -254,7 +240,11 @@ async function reconciliar(
         throw new Error(
           `Reconciliação: soma de ${tabela}.${campo} diverge na empresa ${linha.e}.`,
         );
-  }
+  };
+  for (const { tabela, campo } of SOMAS)
+    await conferirSoma(tabela, campo, `"${campo}"`, `"${campo}"`);
+  // Mensalidade: DECIMAL no PostgreSQL.
+  await conferirSoma("CobrancaLicenca", "valor", 'ROUND("valor" * 100)', 'ROUND("valor" * 100)');
   const sequencias = await tx.$queryRawUnsafe<{ n: number }[]>(
     `SELECT count(*)::int AS n FROM "Venda" v LEFT JOIN "SequenciaVenda" s ON s."empresaId" = v."empresaId"
      GROUP BY v."empresaId", s."ultimoNumero" HAVING max(v."numero") > coalesce(s."ultimoNumero", 0)`,

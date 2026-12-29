@@ -5,6 +5,7 @@ import { Lock, PlusCircle, Unlock, FileText, Printer } from "lucide-react";
 import { useState } from "react";
 import { Modal } from "@/components/modal";
 import { useToast } from "@/contexts/toast-context";
+import { centavosDeNumero, centavosParaCampo, valorDoCampo } from "@/lib/dinheiro";
 import { formatBRL, formatDateTime } from "@/lib/format";
 import Link from "next/link";
 
@@ -56,10 +57,6 @@ function labelTipo(t: string) {
   return t;
 }
 
-function formatValorInput(v: number) {
-  return v.toLocaleString("pt-BR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-}
-
 export default function CaixaPage() {
   const qc = useQueryClient();
   const toast = useToast();
@@ -98,14 +95,13 @@ export default function CaixaPage() {
   const [relatorioOpen, setRelatorioOpen] = useState(false);
   const [relatorio, setRelatorio] = useState<RelatorioData | null>(null);
 
-  const parseBR = (raw: string) => Number(String(raw).replace(/\./g, "").replace(",", ".")) || 0;
 
   const abrir = useMutation({
     mutationFn: async () => {
       const r = await fetch("/api/caixa/abrir", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ valorInicial: parseBR(valorInicial) }),
+        body: JSON.stringify({ valorInicial: valorDoCampo(valorInicial) }),
       });
       const j = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(j.error ?? "Erro ao abrir caixa");
@@ -126,10 +122,7 @@ export default function CaixaPage() {
   const fechar = useMutation({
     mutationFn: async () => {
       const body: Record<string, unknown> = {};
-      const si = parseBR(saldoInformado);
-      if (saldoInformado.trim() && Number.isFinite(si)) {
-        body.saldoInformado = si;
-      }
+      if (saldoInformado.trim()) body.saldoInformado = valorDoCampo(saldoInformado);
       const r = await fetch("/api/caixa/fechar", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -158,7 +151,7 @@ export default function CaixaPage() {
       const r = await fetch("/api/caixa/sangria", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ valor: parseBR(valorMov), descricao: descMov || undefined }),
+        body: JSON.stringify({ valor: valorDoCampo(valorMov), descricao: descMov || undefined }),
       });
       const j = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(j.error ?? "Erro ao registrar sangria");
@@ -182,7 +175,7 @@ export default function CaixaPage() {
       const r = await fetch("/api/caixa/reforco", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ valor: parseBR(valorMov), descricao: descMov || undefined }),
+        body: JSON.stringify({ valor: valorDoCampo(valorMov), descricao: descMov || undefined }),
       });
       const j = await r.json().catch(() => ({}));
       if (!r.ok) throw new Error(j.error ?? "Erro ao registrar reforço");
@@ -206,7 +199,7 @@ export default function CaixaPage() {
   const sugestaoAbertura = sessao.data?.sugestaoAbertura ?? null;
 
   function abrirModalAbertura() {
-    setValorInicial(formatValorInput(sugestaoAbertura?.saldo ?? 0));
+    setValorInicial(centavosParaCampo(centavosDeNumero(sugestaoAbertura?.saldo ?? 0)));
     setAbrirOpen(true);
   }
 

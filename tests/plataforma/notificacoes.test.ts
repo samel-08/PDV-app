@@ -184,11 +184,58 @@ test("avisos de vencimento e regras de cobrança", async (t) => {
       assert.equal(email.caixaDeSaidaSimulada().length, 2);
       const aviso = await setup.notificacaoEmpresa.findFirst({ where: { empresaId: "loja_a", lidaEm: null } });
       assert.ok(aviso?.emailEnviadoEm);
-      assert.equal(aviso?.emailTentativas, 1);
+      // O aviso conta rodadas, que podem ser duas se a segunda começar durante a
+      // primeira. A garantia é por destinatário: uma tentativa para cada um.
+      const envios = await setup.envioNotificacao.findMany({ where: { notificacaoId: aviso.id } });
+      assert.deepEqual(envios.map((e) => e.tentativas), [1, 1]);
       // Sem provedor: os avisos internos continuam; nada é enviado.
       delete process.env.PDV_EMAIL_PROVEDOR;
       assert.equal((await processarAvisos()).semProvedor, true);
       process.env.PDV_EMAIL_PROVEDOR = "simulado";
+    });
+
+    await t.test("falha de um destinatário: só ele recebe a nova tentativa", async () => {
+      const [dono, financeiro] = ["dono.a@example.com", "financeiro@loja-a.example.com"];
+      const aviso = await setup.notificacaoEmpresa.create({
+        data: { empresaId: "loja_a", tipo: "TESTE", chave: "teste:parcial", titulo: "Teste", mensagem: "Teste" },
+      });
+      const envios = () =>
+        setup.envioNotificacao.findMany({ where: { notificacaoId: aviso.id }, orderBy: { destinatario: "asc" } });
+      email.limparCaixaDeSaidaSimulada();
+      email.simularFalhaPara(financeiro);
+      const primeira = await processarAvisos();
+      assert.deepEqual([primeira.emailsEnviados, primeira.falhas], [1, 1]);
+      assert.deepEqual((await envios()).map((e) => [e.destinatario, e.tentativas, Boolean(e.enviadoEm), e.ultimoErro]), [
+        [dono, 1, true, null],
+        [financeiro, 1, false, "FALHA_PROVEDOR"],
+      ]);
+      assert.equal((await setup.notificacaoEmpresa.findUniqueOrThrow({ where: { id: aviso.id } })).emailEnviadoEm, null);
+      // Outro processo está enviando agora: a rodada não duplica nem conclui.
+      email.simularFalhaPara();
+      const [, pendente] = await envios();
+      await setup.envioNotificacao.update({ where: { id: pendente.id }, data: { reservadoAte: new Date(Date.now() + 60_000) } });
+      assert.equal((await processarAvisos()).emailsEnviados, 0);
+      // Essa rodada é contada no aviso, mas não no destinatário.
+      const doAviso = await setup.notificacaoEmpresa.findUniqueOrThrow({ where: { id: aviso.id } });
+      assert.deepEqual([doAviso.emailTentativas, (await envios()).map((e) => e.tentativas)], [2, [1, 1]]);
+      // O processo caiu e a reserva venceu: o envio é retomado, com a mesma chave.
+      await setup.envioNotificacao.update({ where: { id: pendente.id }, data: { reservadoAte: new Date(Date.now() - 1) } });
+      const [x, y] = await Promise.all([processarAvisos(), processarAvisos()]);
+      assert.equal(x.emailsEnviados + y.emailsEnviados, 1);
+      const enviados = email.caixaDeSaidaSimulada();
+      assert.deepEqual(enviados.map((m) => m.para), [dono, financeiro], "quem já recebeu não recebe de novo");
+      assert.equal(enviados[1].chaveIdempotencia, `aviso-${pendente.id}`);
+      assert.ok((await setup.notificacaoEmpresa.findUniqueOrThrow({ where: { id: aviso.id } })).emailEnviadoEm);
+      assert.equal((await processarAvisos()).emailsEnviados, 0);
+    });
+
+    await t.test("regra de cobrança salva por outro processo vale na consulta seguinte", async () => {
+      const { lerConfigLicenca } = await import("../../src/lib/plataforma/configuracao");
+      const antes = await lerConfigLicenca();
+      // Gravação direta no banco: é o que este processo enxerga quando outra instância salva.
+      await setup.configuracaoPlataforma.update({ where: { id: "global" }, data: { toleranciaDias: antes.toleranciaDias + 1 } });
+      assert.equal((await lerConfigLicenca()).toleranciaDias, antes.toleranciaDias + 1);
+      await setup.configuracaoPlataforma.update({ where: { id: "global" }, data: { toleranciaDias: antes.toleranciaDias } });
     });
   } finally {
     await setup.$disconnect();

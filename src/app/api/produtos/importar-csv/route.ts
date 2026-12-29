@@ -1,6 +1,7 @@
 import { tenantRoute, MANAGERS } from "@/lib/tenant-route";
 import { NextResponse } from "next/server";
-import { parseProdutosCsv } from "@/lib/csv-produtos-import";
+import { bancoOcupado } from "@/lib/transacao";
+import { parseProdutosCsv, textoDoCsv } from "@/lib/csv-produtos-import";
 import { importProdutosFromRows } from "@/lib/run-produtos-csv-import";
 
 export const runtime = "nodejs";
@@ -35,7 +36,7 @@ export async function POST(req: Request) {
             { status: 400 },
           );
         }
-        text = await file.text();
+        text = textoDoCsv(new Uint8Array(await file.arrayBuffer()));
         origem = file.name || "upload";
       } else {
         return NextResponse.json(
@@ -62,6 +63,7 @@ export async function POST(req: Request) {
 
       return NextResponse.json(result);
     } catch (e) {
+      if (bancoOcupado(e)) throw e; // tenantRoute responde 409, "tente novamente"
       const msg = e instanceof Error ? e.message : "Erro na importação.";
       return NextResponse.json(
         { error: msg, imported: 0, skipped: 0, errors: 1, logs: [] },

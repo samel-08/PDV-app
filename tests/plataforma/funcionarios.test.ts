@@ -55,7 +55,7 @@ type Funcionario = {
   situacao: string;
   sessoesAtivas: number;
   voce: boolean;
-  compartilhado: boolean;
+  gerenciadoPelaPlataforma: boolean;
   linkPendente: { finalidade: string; expiraEm: string; expirado: boolean } | null;
 };
 
@@ -79,6 +79,9 @@ test("funcionários e senhas: permissões, isolamento, sessões e links de uso �
     validar: await import("../../src/app/api/auth/senha/validar/route"),
     redefinir: await import("../../src/app/api/auth/senha/redefinir/route"),
   };
+  const { codigoDeLogin } = await import("../../src/lib/plataforma/funcionarios");
+  const [codA, codB] = [codigoDeLogin("loja_a"), codigoDeLogin("loja_b")];
+  const MARIA = `maria.${codA}`;
   try {
     await banco.preparar(setup);
     await provision(setup, { empresaId: "loja_a", empresaNome: "Loja A", nome: "Dono A", email: "dono.a@example.com", password: SENHA });
@@ -129,7 +132,7 @@ test("funcionários e senhas: permissões, isolamento, sessões e links de uso �
       assert.equal((await rotas.lista.GET(pedido("/api/funcionarios"))).status, 401);
       assert.equal((await rotas.lista.GET(pedido("/api/funcionarios", { cookie: gerA }))).status, 403);
       assert.equal((await rotas.lista.GET(pedido("/api/funcionarios", { cookie: caixaA }))).status, 403);
-      const novo = { nome: "Intruso", login: "intruso@example.com", cargo: "ADMINISTRADOR" };
+      const novo = { nome: "Intruso", login: "intruso", cargo: "ADMINISTRADOR" };
       assert.equal((await criar(gerA, novo)).status, 403);
       assert.equal((await criar(caixaA, novo)).status, 403);
       assert.equal((await alterar(gerA, id("caixa.a@example.com"), { cargo: "ADMINISTRADOR" })).status, 403);
@@ -139,7 +142,7 @@ test("funcionários e senhas: permissões, isolamento, sessões e links de uso �
         pedido("/api/funcionarios", { method: "POST", cookie: admA, body: novo, origin: "http://malicioso.teste" }),
       );
       assert.equal(outraOrigem.status, 403);
-      assert.equal(await setup.usuario.count({ where: { email: "intruso@example.com" } }), 0);
+      assert.equal(await setup.usuario.count({ where: { email: { startsWith: "intruso" } } }), 0);
       const lista = await listar(admA);
       assert.deepEqual(lista.map((f) => f.login).sort(), ["caixa.a@example.com", "dono.a@example.com", "gerente.a@example.com"]);
       assert.equal(lista[0].login, "dono.a@example.com", "administradores primeiro");
@@ -149,20 +152,19 @@ test("funcionários e senhas: permissões, isolamento, sessões e links de uso �
 
     await t.test("cadastro gera convite de uso único guardado só como hash", async () => {
       email.limparCaixaDeSaidaSimulada();
-      const r = await criar(admA, { nome: "  Maria   Souza ", login: " Maria@Example.com ", cargo: "CAIXA" });
+      const r = await criar(admA, { nome: "  Maria   Souza ", login: " Maria ", cargo: "CAIXA" });
       assert.equal(r.status, 201);
       const criado = await r.json();
       assert.equal(criado.funcionario.nome, "Maria Souza");
-      assert.equal(criado.funcionario.login, "maria@example.com");
+      assert.equal(criado.funcionario.login, MARIA);
       assert.equal(criado.funcionario.linkPendente.finalidade, "CONVITE");
-      ids.set("maria@example.com", criado.funcionario.id);
+      ids.set(MARIA, criado.funcionario.id);
       const token = tokenDo(criado.link.caminho);
       assert.match(token, /^[A-Za-z0-9_-]{43}$/);
-      assert.equal(criado.link.emailEnviado, true);
-      const enviado = email.caixaDeSaidaSimulada().at(-1);
-      assert.equal(enviado?.para, "maria@example.com");
-      assert.ok(enviado?.texto.includes(`${ORIGIN}/redefinir-senha#token=${token}`));
-      const registros = await setup.tokenRedefinicaoSenha.findMany({ where: { usuario: { email: "maria@example.com" } } });
+      // Login criado pela loja não é e-mail: o convite sai pela tela.
+      assert.equal(criado.link.emailEnviado, false);
+      assert.equal(email.caixaDeSaidaSimulada().length, 0);
+      const registros = await setup.tokenRedefinicaoSenha.findMany({ where: { usuario: { email: MARIA } } });
       assert.equal(registros.length, 1);
       assert.equal(registros[0].tokenHash, sha256(token));
       assert.equal(registros[0].finalidade, "CONVITE");
@@ -174,21 +176,17 @@ test("funcionários e senhas: permissões, isolamento, sessões e links de uso �
       assert.equal(auditoria[0].createdByRole, "ADMINISTRADOR");
       assert.ok(!JSON.stringify(auditoria).includes(token));
       // Antes de aceitar o convite não há senha utilizável.
-      assert.equal((await entrar("maria@example.com", "qualquer-senha-123")).status, 401);
-      // Login é único na plataforma, inclusive entre empresas.
-      const duplicado = await criar(admB, { nome: "Outra Maria", login: "MARIA@example.com", cargo: "CAIXA" });
-      assert.equal(duplicado.status, 409);
-      assert.equal((await duplicado.json()).codigo, "LOGIN_EM_USO");
+      assert.equal((await entrar(MARIA, "qualquer-senha-123")).status, 401);
       assert.equal((await criar(admA, { nome: "X", login: "com espaco no meio", cargo: "CAIXA" })).status, 400);
-      assert.equal((await criar(admA, { nome: "X", login: "x@example.com", cargo: "SUPER_ADMIN" })).status, 400);
-      assert.equal((await criar(admA, { nome: "   ", login: "y@example.com", cargo: "CAIXA" })).status, 400);
+      assert.equal((await criar(admA, { nome: "X", login: "xis", cargo: "SUPER_ADMIN" })).status, 400);
+      assert.equal((await criar(admA, { nome: "   ", login: "ypsilon", cargo: "CAIXA" })).status, 400);
 
       const consulta = await validar(token);
-      assert.deepEqual([consulta.valido, consulta.finalidade, consulta.login], [true, "CONVITE", "maria@example.com"]);
+      assert.deepEqual([consulta.valido, consulta.finalidade, consulta.login], [true, "CONVITE", MARIA]);
       assert.equal((await validar("x".repeat(43))).valido, false);
       assert.equal((await validar("curto")).valido, false);
       assert.equal((await redefinir(token, "curta")).status, 400);
-      assert.equal((await redefinir(token, "maria@example.com")).status, 400);
+      assert.equal((await redefinir(token, MARIA)).status, 400);
       // Dois envios simultâneos do mesmo link: exatamente um vale.
       const candidatas = ["Senha-da-Maria-123!", "Outra-senha-concorrente-1"];
       const respostas = await Promise.all(candidatas.map((senha) => redefinir(token, senha)));
@@ -198,30 +196,71 @@ test("funcionários e senhas: permissões, isolamento, sessões e links de uso �
       assert.equal(reuso.status, 410);
       assert.equal((await reuso.json()).codigo, "LINK_INVALIDO");
       assert.equal((await validar(token)).valido, false);
-      assert.equal(await me(await sessao("maria@example.com", senhaMaria)), 200);
+      assert.equal(await me(await sessao(MARIA, senhaMaria)), 200);
       assert.equal(await setup.auditLog.count({ where: { empresaId: "loja_a", acao: "CONVITE_ACEITO" } }), 1);
+    });
+
+    await t.test("cadastro não revela logins de outras empresas", async () => {
+      const contar = () => setup.usuario.count();
+      // Mesmo usuário em duas lojas: as duas cadastram, cada uma com o seu login.
+      const b = await criar(admB, { nome: "Outra Maria", login: "maria", cargo: "CAIXA" });
+      assert.equal(b.status, 201);
+      const mariaB = (await b.json()).funcionario;
+      assert.equal(mariaB.login, `maria.${codB}`);
+      assert.notEqual(codA, codB);
+      // E-mail existente em outra loja, inexistente ou da plataforma: mesma resposta.
+      const antes = await contar();
+      const recusas = [];
+      for (const login of ["dono.a@example.com", "ninguem@example.com", "root@example.com"]) {
+        const r = await criar(admB, { nome: "Sonda", login, cargo: "CAIXA" });
+        recusas.push(`${r.status} ${await r.text()}`);
+      }
+      assert.equal(new Set(recusas).size, 1);
+      assert.match(recusas[0], /^400 /);
+      assert.equal(await contar(), antes);
+      // Tentar o login completo da outra loja só cria mais um login próprio.
+      const alvo = await criar(admB, { nome: "Sonda", login: MARIA, cargo: "CAIXA" });
+      assert.equal(alvo.status, 201);
+      assert.equal((await alvo.json()).funcionario.login, `${MARIA}.${codB}`);
+      // Código coincidente com o de outra empresa: resolve sem avisar.
+      const dono = await setup.usuario.findUniqueOrThrow({ where: { email: "dono.a@example.com" } });
+      await setup.usuario.create({
+        data: { nome: "Coincidência", email: `carlos.${codB}`, senhaHash: dono.senhaHash, empresas: { create: { empresaId: "loja_a", cargo: "CAIXA" } } },
+      });
+      const carlos = await criar(admB, { nome: "Carlos", login: "carlos", cargo: "CAIXA" });
+      assert.equal(carlos.status, 201);
+      assert.equal((await carlos.json()).funcionario.login, `carlos.${codigoDeLogin("loja_b", 12)}`);
+      // Dentro da própria loja, a repetição é informada (com ou sem o código).
+      for (const login of ["MARIA", MARIA]) {
+        const r = await criar(admA, { nome: "Repetida", login, cargo: "CAIXA" });
+        assert.equal(r.status, 409);
+        assert.equal((await r.json()).codigo, "LOGIN_EM_USO");
+      }
+      const simultaneos = await Promise.all([1, 2].map(() => criar(admB, { nome: "Ana", login: "ana", cargo: "CAIXA" })));
+      assert.deepEqual(simultaneos.map((r) => r.status).sort(), [201, 409]);
+      await setup.usuario.deleteMany({ where: { OR: [{ email: { endsWith: codB } }, { email: { endsWith: codigoDeLogin("loja_b", 12) } }] } });
     });
 
     await t.test("outra empresa não vê nem altera funcionários (404) e não escolhe a empresa pelo corpo", async () => {
       assert.deepEqual((await listar(admB)).map((f) => f.login), ["dono.b@example.com"]);
-      const maria = id("maria@example.com");
+      const maria = id(MARIA);
       assert.equal((await alterar(admB, maria, { cargo: "ADMINISTRADOR" })).status, 404);
       assert.equal((await alterar(admB, maria, { nome: "Renomeada" })).status, 404);
       for (const rota of ["bloquear", "reativar", "encerrar", "linkSenha"] as const)
         assert.equal((await acao(rota, admB, maria)).status, 404, rota);
-      const intacta = (await listar(admA)).find((f) => f.login === "maria@example.com");
+      const intacta = (await listar(admA)).find((f) => f.login === MARIA);
       assert.equal(intacta?.nome, "Maria Souza");
       assert.equal(intacta?.situacao, "ATIVO");
-      assert.equal(await setup.tokenRedefinicaoSenha.count({ where: { usuario: { email: "maria@example.com" }, usadoEm: null } }), 0);
-      const r = await criar(admB, { nome: "João", login: "joao@example.com", cargo: "CAIXA", empresaId: "loja_a" });
+      assert.equal(await setup.tokenRedefinicaoSenha.count({ where: { usuario: { email: MARIA }, usadoEm: null } }), 0);
+      const r = await criar(admB, { nome: "João", login: "joao", cargo: "CAIXA", empresaId: "loja_a" });
       assert.equal(r.status, 201);
-      const vinculo = await setup.usuarioEmpresa.findFirst({ where: { usuario: { email: "joao@example.com" } } });
+      const vinculo = await setup.usuarioEmpresa.findFirst({ where: { usuario: { email: `joao.${codB}` } } });
       assert.equal(vinculo?.empresaId, "loja_b");
     });
 
     await t.test("mudar cargo e bloquear encerram sessões; ninguém mexe no próprio acesso", async () => {
-      const maria = id("maria@example.com");
-      const sessaoMaria = await sessao("maria@example.com", senhaMaria);
+      const maria = id(MARIA);
+      const sessaoMaria = await sessao(MARIA, senhaMaria);
       const r = await alterar(admA, maria, { cargo: "GERENTE" });
       assert.equal(r.status, 200);
       const corpo = await r.json();
@@ -231,7 +270,7 @@ test("funcionários e senhas: permissões, isolamento, sessões e links de uso �
       const alteracao = await setup.auditLog.findFirst({ where: { acao: "FUNCIONARIO_ALTERADO", entidadeId: maria } });
       assert.deepEqual(JSON.parse(alteracao?.detalhes ?? "{}").depois, { nome: "Maria Souza", cargo: "GERENTE" });
       // Só o nome: sessões continuam.
-      const sessaoNome = await sessao("maria@example.com", senhaMaria);
+      const sessaoNome = await sessao(MARIA, senhaMaria);
       const nome = await alterar(admA, maria, { nome: "Maria S. Lima" });
       assert.equal((await nome.json()).sessoesEncerradas, 0);
       assert.equal(await me(sessaoNome), 200);
@@ -240,11 +279,11 @@ test("funcionários e senhas: permissões, isolamento, sessões e links de uso �
       assert.equal(bloqueio.status, 200);
       assert.equal((await bloqueio.json()).funcionario.situacao, "BLOQUEADO");
       assert.equal(await me(sessaoNome), 401);
-      assert.equal((await entrar("maria@example.com", senhaMaria)).status, 401);
+      assert.equal((await entrar(MARIA, senhaMaria)).status, 401);
       assert.equal((await (await acao("bloquear", admA, maria)).json()).alterado, false, "bloqueio repetido não duplica");
       assert.equal((await acao("linkSenha", admA, maria)).status, 409, "sem link para quem está bloqueado");
       assert.equal((await acao("reativar", admA, maria)).status, 200);
-      assert.equal(await me(await sessao("maria@example.com", senhaMaria)), 200);
+      assert.equal(await me(await sessao(MARIA, senhaMaria)), 200);
 
       const proprio = id("dono.a@example.com");
       const rebaixar = await alterar(admA, proprio, { cargo: "CAIXA" });
@@ -268,10 +307,10 @@ test("funcionários e senhas: permissões, isolamento, sessões e links de uso �
     });
 
     await t.test("pedidos simultâneos não deixam a empresa sem administrador", async () => {
-      const maria = id("maria@example.com");
+      const maria = id(MARIA);
       const proprio = id("dono.a@example.com");
       assert.equal((await alterar(admA, maria, { cargo: "ADMINISTRADOR" })).status, 200);
-      const mariaAdm = await sessao("maria@example.com", senhaMaria);
+      const mariaAdm = await sessao(MARIA, senhaMaria);
       const [a, b] = await Promise.all([
         alterar(admA, maria, { cargo: "CAIXA" }),
         alterar(mariaAdm, proprio, { cargo: "CAIXA" }),
@@ -284,58 +323,140 @@ test("funcionários e senhas: permissões, isolamento, sessões e links de uso �
       assert.equal(administradores, 1);
       // Volta ao estado conhecido: dono A administrador, Maria caixa.
       if (b.status === 200) {
-        const mariaNova = await sessao("maria@example.com", senhaMaria);
+        const mariaNova = await sessao(MARIA, senhaMaria);
         assert.equal((await alterar(mariaNova, proprio, { cargo: "ADMINISTRADOR" })).status, 200);
       }
       const atual = await sessao("dono.a@example.com");
-      const mariaAtual = (await listar(atual)).find((f) => f.login === "maria@example.com");
+      const mariaAtual = (await listar(atual)).find((f) => f.login === MARIA);
       if (mariaAtual?.cargo !== "CAIXA") assert.equal((await alterar(atual, maria, { cargo: "CAIXA" })).status, 200);
       ids.set("__adm", atual);
     });
 
-    await t.test("link de senha do administrador: 24 horas, encerra sessões e respeita contas compartilhadas", async () => {
+    await t.test("link de senha: login da loja sai na tela; e-mail só vai para a própria pessoa", async () => {
       const adm = ids.get("__adm") ?? admA;
       email.limparCaixaDeSaidaSimulada();
+      const daLoja = await (await acao("linkSenha", adm, id(MARIA))).json();
+      assert.match(tokenDo(daLoja.link.caminho), /^[A-Za-z0-9_-]{43}$/);
+      assert.equal(daLoja.link.emailEnviado, false);
+      assert.equal(daLoja.funcionario.linkPendente.finalidade, "REDEFINICAO");
+      assert.equal(email.caixaDeSaidaSimulada().length, 0);
+      assert.equal((await redefinir(tokenDo(daLoja.link.caminho), "Maria-senha-nova-123")).status, 200);
+      senhaMaria = "Maria-senha-nova-123";
+      assert.equal(await me(await sessao(MARIA, senhaMaria)), 200);
+
       const caixa = await sessao("caixa.a@example.com");
       const r = await acao("linkSenha", adm, id("caixa.a@example.com"));
       assert.equal(r.status, 200);
-      const { link } = await r.json();
-      assert.equal(link.finalidade, "REDEFINICAO");
+      const texto = await r.text();
+      const { link } = JSON.parse(texto);
+      assert.deepEqual([link.caminho, link.finalidade, link.emailEnviado], [null, "REDEFINICAO", true]);
       const horas = (new Date(link.expiraEm).getTime() - Date.now()) / 3_600_000;
       assert.ok(horas > 23 && horas <= 24);
-      assert.equal(link.emailEnviado, true);
-      assert.equal(email.caixaDeSaidaSimulada().length, 1);
+      const enviadas = email.caixaDeSaidaSimulada();
+      assert.deepEqual(enviadas.map((m) => m.para), ["caixa.a@example.com"]);
+      const token = enviadas[0].texto.match(/#token=([A-Za-z0-9_-]{43})/)?.[1] ?? "";
+      assert.ok(token && !texto.includes(token), "o administrador não recebe o link de uma conta pessoal");
       // A senha antiga vale até o link ser usado.
       assert.equal(await me(caixa), 200);
-      assert.equal((await redefinir(tokenDo(link.caminho), "Caixa-senha-nova-123")).status, 200);
+      assert.equal((await redefinir(token, "Caixa-senha-nova-123")).status, 200);
       assert.equal(await me(caixa), 401);
       assert.equal((await entrar("caixa.a@example.com")).status, 401);
       assert.equal(await me(await sessao("caixa.a@example.com", "Caixa-senha-nova-123")), 200);
-      // Conta ligada a duas empresas: nome e senha não mudam pela loja.
-      const gerente = await setup.usuario.findUniqueOrThrow({ where: { email: "gerente.a@example.com" } });
-      await setup.usuarioEmpresa.create({ data: { usuarioId: gerente.id, empresaId: "loja_b", cargo: "CAIXA" } });
-      const compartilhado = await acao("linkSenha", adm, id("gerente.a@example.com"));
-      assert.equal(compartilhado.status, 409);
-      assert.equal((await compartilhado.json()).codigo, "CONTA_COMPARTILHADA");
-      assert.equal((await alterar(adm, id("gerente.a@example.com"), { nome: "Outro nome" })).status, 409);
-      assert.ok((await listar(adm)).find((f) => f.login === "gerente.a@example.com")?.compartilhado);
-      await setup.usuarioEmpresa.deleteMany({ where: { usuarioId: gerente.id, empresaId: "loja_b" } });
+    });
+
+    await t.test("conta com acesso a uma ou a várias empresas: respostas iguais em toda a gestão", async () => {
+      const adm = ids.get("__adm") ?? admA;
+      const { senhaHash } = await setup.usuario.findUniqueOrThrow({ where: { email: "gerente.a@example.com" } });
+      const donoB = await setup.usuario.findUniqueOrThrow({ where: { email: "dono.b@example.com" } });
+      // Pares idênticos na loja A; só o segundo de cada par também acessa a loja B.
+      const conta = async (login: string, outraEmpresa: boolean) => {
+        const u = await setup.usuario.create({ data: { nome: "Pessoa", email: login, senhaHash } });
+        const vinculo = await setup.usuarioEmpresa.create({ data: { usuarioId: u.id, empresaId: "loja_a", cargo: "CAIXA" } });
+        if (outraEmpresa) {
+          await setup.usuarioEmpresa.create({ data: { usuarioId: u.id, empresaId: "loja_b", cargo: "GERENTE" } });
+          // Na loja B há sessão aberta e link pendente, gerado pelo administrador de lá.
+          await setup.sessaoUsuario.create({ data: { id: `sessao-b-${u.id}`, usuarioId: u.id, empresaId: "loja_b", expiraEm: new Date(Date.now() + DIA) } });
+          if (login.includes("@"))
+            await setup.tokenRedefinicaoSenha.create({ data: { usuarioId: u.id, tokenHash: sha256(login), criadoPor: donoB.id, expiraEm: new Date(Date.now() + DIA) } });
+        }
+        return { login, usuarioId: u.id, id: vinculo.id };
+      };
+      const pares = [
+        [await conta("uma@example.com", false), await conta("duas@example.com", true)],
+        [await conta(`uma.${codA}`, false), await conta(`duas.${codA}`, true)],
+      ];
+      // Troca o que identifica cada conta; o resto precisa ser igual, inclusive o formato.
+      const neutro = (texto: string, c: { login: string; id: string }) =>
+        texto
+          .replaceAll(c.id, "ID")
+          .replaceAll(c.login, "LOGIN")
+          .replace(/token=[A-Za-z0-9_-]{43}/g, "TOKEN")
+          .replace(/\d{4}-\d\d-\d\dT[\d:.]+Z/g, "DATA");
+      for (const [uma, duas] of pares) {
+        const igual = async (passo: string, fazer: (c: typeof uma) => Promise<Response>) => {
+          const [a, b] = [await fazer(uma), await fazer(duas)];
+          const [corpoA, corpoB] = [neutro(await a.text(), uma), neutro(await b.text(), duas)];
+          assert.deepEqual([b.status, corpoB], [a.status, corpoA], `${uma.login}: ${passo}`);
+          assert.doesNotMatch(corpoB, /loja_b|Loja B/, passo);
+          return { status: a.status, corpo: corpoA };
+        };
+        const naLista = async (passo: string) => {
+          const lista = await listar(adm);
+          const [a, b] = [uma, duas].map((c) => neutro(JSON.stringify(lista.find((f) => f.id === c.id)), c));
+          assert.equal(b, a, `${uma.login}: lista ${passo}`);
+          return a;
+        };
+        const daLoja = !uma.login.includes("@");
+        assert.match(await naLista("inicial"), new RegExp(`"linkPendente":null,"sessoesAtivas":0,"gerenciadoPelaPlataforma":${!daLoja}`));
+        assert.equal((await igual("renomear", (c) => alterar(adm, c.id, { nome: "Outro nome" }))).status, daLoja ? 200 : 409);
+        assert.equal((await igual("mudar cargo", (c) => alterar(adm, c.id, { cargo: "GERENTE" }))).status, 200);
+        email.limparCaixaDeSaidaSimulada();
+        assert.equal((await igual("link de senha", (c) => acao("linkSenha", adm, c.id))).status, 200);
+        assert.equal(email.caixaDeSaidaSimulada().length, daLoja ? 0 : 2);
+        await naLista("depois do link");
+        // O link de uma conta da plataforma foi para o e-mail da pessoa: a loja não o acompanha.
+        assert.match((await igual("bloquear", (c) => acao("bloquear", adm, c.id))).corpo, daLoja ? /"expirado":true/ : /"linkPendente":null/);
+        await igual("link com acesso bloqueado", (c) => acao("linkSenha", adm, c.id));
+        await naLista("bloqueada");
+        await igual("reativar", (c) => acao("reativar", adm, c.id));
+        await igual("encerrar sessões", (c) => acao("encerrar", adm, c.id));
+        // Nenhuma ação da loja A chega à loja B.
+        const naB = await setup.usuarioEmpresa.findUniqueOrThrow({ where: { usuarioId_empresaId: { usuarioId: duas.usuarioId, empresaId: "loja_b" } } });
+        assert.deepEqual([naB.ativo, naB.cargo], [true, "GERENTE"]);
+        assert.equal((await setup.sessaoUsuario.findUniqueOrThrow({ where: { id: `sessao-b-${duas.usuarioId}` } })).revogadaEm, null);
+      }
+      // Sem envio de e-mail, a recusa também é a mesma para as duas.
+      delete process.env.PDV_EMAIL_PROVEDOR;
+      const recusas = await Promise.all(pares[0].map(async (c) => (await acao("linkSenha", adm, c.id)).text()));
+      process.env.PDV_EMAIL_PROVEDOR = "simulado";
+      assert.equal(recusas[0], recusas[1]);
+      assert.match(recusas[0], /CONTA_DA_PLATAFORMA/);
+
+      // Quem administra um login da loja A define a senha dele, mas ela só abre a loja A.
+      const [, duasLogin] = pares[1];
+      const gerado = await (await acao("linkSenha", adm, duasLogin.id)).json();
+      assert.equal((await redefinir(tokenDo(gerado.link.caminho), "Senha-definida-pela-loja-A")).status, 200);
+      const aberta = await rotas.me.GET(pedido("/api/auth/me", { cookie: await sessao(duasLogin.login, "Senha-definida-pela-loja-A") }));
+      assert.equal((await aberta.json()).empresaId, "loja_a");
+      assert.equal((await acao("bloquear", adm, duasLogin.id)).status, 200);
+      assert.equal((await entrar(duasLogin.login, "Senha-definida-pela-loja-A")).status, 401, "bloqueado na A não entra na B");
+      await setup.usuario.deleteMany({ where: { id: { in: pares.flat().map((c) => c.usuarioId) } } });
     });
 
     await t.test("esqueci minha senha: mesma resposta para qualquer login, limites e sessões encerradas", async () => {
       email.limparCaixaDeSaidaSimulada();
       // Funcionário bloqueado com convite pendente.
       const adm = ids.get("__adm") ?? admA;
-      const pedro = await (await criar(adm, { nome: "Pedro", login: "pedro@example.com", cargo: "CAIXA" })).json();
+      const pedro = await (await criar(adm, { nome: "Pedro", login: "pedro", cargo: "CAIXA" })).json();
       assert.equal((await acao("bloquear", adm, pedro.funcionario.id)).status, 200);
-      assert.equal(await setup.tokenRedefinicaoSenha.count({ where: { usuario: { email: "pedro@example.com" }, expiraEm: { gt: new Date() } } }), 0);
+      assert.equal(await setup.tokenRedefinicaoSenha.count({ where: { usuario: { email: `pedro.${codA}` }, expiraEm: { gt: new Date() } } }), 0);
       email.limparCaixaDeSaidaSimulada();
       const solicitar = (login: string, ip?: string) =>
         rotas.solicitar.POST(
           pedido("/api/auth/senha/solicitar", { method: "POST", body: { login }, headers: ip ? { "x-forwarded-for": ip } : {} }),
         );
       const respostas: { status: number; corpo: string; ms: number }[] = [];
-      for (const login of ["gerente.a@example.com", "ninguem@example.com", "pedro@example.com", "root@example.com", "sem-email-local"]) {
+      for (const login of ["gerente.a@example.com", "ninguem@example.com", `pedro.${codA}`, "root@example.com", "sem-email-local"]) {
         const inicio = Date.now();
         const r = await solicitar(login);
         respostas.push({ status: r.status, corpo: await r.text(), ms: Date.now() - inicio });
@@ -412,9 +533,9 @@ test("funcionários e senhas: permissões, isolamento, sessões e links de uso �
       await setup.licencaEmpresa.create({
         data: { empresaId: "loja_a", planoId: plano.id, status: "ATIVA", expiraEm: new Date(Date.now() - 10 * DIA) },
       });
-      const maria = id("maria@example.com");
+      const maria = id(MARIA);
       assert.equal((await rotas.lista.GET(pedido("/api/funcionarios", { cookie: adm }))).status, 200);
-      const novo = await criar(adm, { nome: "Novo", login: "novo@example.com", cargo: "CAIXA" });
+      const novo = await criar(adm, { nome: "Novo", login: "novo", cargo: "CAIXA" });
       assert.equal(novo.status, 402);
       assert.equal((await novo.json()).codigo, "LICENCA_RESTRITA");
       assert.equal((await alterar(adm, maria, { cargo: "GERENTE" })).status, 402);

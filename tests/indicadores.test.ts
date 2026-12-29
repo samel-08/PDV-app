@@ -14,14 +14,14 @@ test("margem sobre venda difere de markup e preserva prejuízo", () => {
 });
 
 test("horários respeitam dias de São Paulo, limites inclusivos, empates e centavos", () => {
-  const venda = (data: string, total = 0.1) => ({ createdAt: new Date(data), total });
+  const venda = (data: string, totalCentavos = 10) => ({ createdAt: new Date(data), totalCentavos });
   const resultado = agregarHorarios([
-    venda("2026-11-01T02:59:59Z", 999), // ainda outubro em São Paulo
+    venda("2026-11-01T02:59:59Z", 99_900), // ainda outubro em São Paulo
     venda("2026-11-01T03:00:00Z"),
-    venda("2026-11-01T03:30:00Z", 0.2),
-    venda("2026-11-02T02:59:59.999Z", 10),
-    venda("2026-11-01T23:00:00-03:00", 5),
-    venda("2026-11-02T03:00:00Z", 999),
+    venda("2026-11-01T03:30:00Z", 20),
+    venda("2026-11-02T02:59:59.999Z", 1_000),
+    venda("2026-11-01T23:00:00-03:00", 500),
+    venda("2026-11-02T03:00:00Z", 99_900),
   ], "2026-11-01", "2026-11-01");
   assert.equal(resultado.totalVendas, 4);
   assert.equal(resultado.totalVendido, 15.3);

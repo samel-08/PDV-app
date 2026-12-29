@@ -1,5 +1,5 @@
 /**
- * Instalador PostgreSQL (npm run test:postgres): atualização v4 → v5 a partir
+ * Instalador PostgreSQL (npm run test:postgres): atualização v4 → v6 a partir
  * do marcador publicado, idempotência e recusas sem alteração.
  */
 import assert from "node:assert/strict";
@@ -12,7 +12,7 @@ import { SCHEMA_VERSION } from "../../src/lib/versao-schema";
 
 const V4 = "71520ceaf5822ee1b76be3ee55c225019d91c0064ad76f2e88cc4ae6d0057741";
 
-test("instalador PostgreSQL: v4 publicada → v5, idempotente e fail-closed", { skip: !process.env.PDV_TEST_POSTGRES_URL }, async () => {
+test("instalador PostgreSQL: v4 publicada → v6, idempotente e fail-closed", { skip: !process.env.PDV_TEST_POSTGRES_URL }, async () => {
   const banco = await criarBancoTeste("instalador");
   const schema = new URL(banco.url).searchParams.get("schema")!;
   const db = new PrismaClient({ datasources: { db: { url: banco.url } } });
@@ -32,10 +32,12 @@ test("instalador PostgreSQL: v4 publicada → v5, idempotente e fail-closed", { 
       );
     });
 
-    const resultado = await preparePostgres(db, banco.url);
+    const { centavos, ...resultado } = await preparePostgres(db, banco.url);
+    assert.equal(centavos?.totalDivergencias, 0);
     assert.deepEqual(resultado, { mode: "upgraded", schema, de: 4 });
     assert.equal(await db.usuario.count(), 1);
     assert.equal(await db.notificacaoEmpresa.count(), 0);
+    assert.equal(await db.envioNotificacao.count(), 0);
     assert.equal((await db.tokenRedefinicaoSenha.count()), 0);
     const [marca] = await db.$queryRawUnsafe<{ versao: number }[]>(`SELECT versao FROM "${schema}"."_PdvSchema"`);
     assert.equal(marca.versao, SCHEMA_VERSION);

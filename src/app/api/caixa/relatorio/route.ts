@@ -1,5 +1,6 @@
 import { tenantRoute, MANAGERS } from "@/lib/tenant-route";
 import { NextResponse } from "next/server";
+import { emReais } from "@/lib/dinheiro";
 import { prisma } from "@/lib/db";
 import { calcularRelatorioCaixa } from "@/lib/caixa-relatorio";
 
@@ -27,14 +28,14 @@ export async function GET(req: Request) {
         id: true,
         abertoEm: true,
         fechadoEm: true,
-        valorInicial: true,
-        saldoFinalEsperado: true,
-        saldoFinalInformado: true,
-        diferenca: true,
+        valorInicialCentavos: true,
+        saldoFinalEsperadoCentavos: true,
+        saldoFinalInformadoCentavos: true,
+        diferencaCentavos: true,
       },
     });
 
-    return NextResponse.json({ data: sessoes });
+    return NextResponse.json({ data: sessoes.map(emReais) });
   });
 }
 

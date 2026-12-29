@@ -56,7 +56,7 @@ Continuam liberados: login, consultas, relatórios, histórico, impressão de co
 ### Primeiro acesso
 
 ```bash
-npm run db:init        # atualiza o banco para a versão 5 (backup automático antes)
+npm run db:init        # atualiza o banco (backup automático só no SQLite; no PostgreSQL, faça pg_dump antes)
 # preencha ADMIN_NAME, ADMIN_LOGIN e ADMIN_PASSWORD (12–256) no .env
 npm run admin:create
 ```
@@ -67,7 +67,7 @@ Abra `/admin/login`. Depois, remova `ADMIN_PASSWORD` do `.env`. Para redefinir a
 
 Em produção (ou com `PDV_ADMIN_2FA_OBRIGATORIO=true`) o painel só abre a tela **Segurança** até a conta cadastrar um aplicativo autenticador (TOTP: Google Authenticator, Microsoft Authenticator, Authy, 1Password e similares). Enquanto isso, as APIs do painel respondem 403 `SEGUNDO_FATOR_PENDENTE`.
 
-- **Cadastro:** a tela mostra a chave para digitar no aplicativo e um link `otpauth://` para o mesmo aparelho (sem QR code nesta versão). O primeiro código confirma o cadastro, gera **10 códigos de recuperação** (mostrados uma vez, com copiar e baixar) e encerra as outras sessões do painel.
+- **Cadastro:** a tela mostra um QR Code, a chave para digitar e um link `otpauth://` para o mesmo aparelho. O QR Code é desenhado no navegador, sem serviço externo. O primeiro código confirma o cadastro, gera **10 códigos de recuperação** (mostrados uma vez, com copiar e baixar) e encerra as outras sessões do painel.
 - **Login:** a senha correta não abre o painel. Ela emite um cookie de 5 minutos, válido só em `/api/admin/auth`. A sessão é criada com o código do aplicativo ou com um código de recuperação, e entrar com um código de recuperação leva à tela Segurança.
 - **Proteções:**
   - O segredo é cifrado com AES-256-GCM. A chave é derivada de `PDV_CHAVE_DADOS` e o id da conta entra como dado associado.
@@ -83,7 +83,7 @@ O comando recusa logins que pertencem a lojas: contas operacionais nunca viram S
 
 - Listar empresas com plano, situação, vencimento e número de usuários.
 - Cadastrar empresa com administrador da loja e licença inicial numa única transação.
-- Criar planos (nome e duração). **O preço não fica no plano**: é informado em cada cobrança.
+- Criar planos com nome, duração e mensalidade em centavos.
 - Atribuir/alterar plano, renovar manualmente (dias livres, padrão do plano), suspender e cancelar (motivo obrigatório) e reativar.
 - Consultar usuários da loja (sem hash de senha), cobranças e os últimos 50 registros de auditoria.
 - Gerar cobrança simulada e confirmar o pagamento simulado.
@@ -107,7 +107,7 @@ O IP vem de `X-Forwarded-For`: vale o N-ésimo endereço a partir da direita, co
 
 ### Regras de cobrança e avisos de vencimento
 
-Em **Regras de cobrança** (`/admin/configuracoes`) o super admin define a antecedência do aviso e a tolerância após o vencimento (0 a 60 dias cada). Os valores ficam no banco (`ConfiguracaoPlataforma`), valem para todas as empresas, são auditados e substituem `PDV_LICENCA_AVISO_DIAS` e `PDV_LICENCA_TOLERANCIA_DIAS`, que passam a ser só os valores iniciais. Cada processo relê a configuração em até 30 segundos; a renovação sempre lê o valor atual.
+Em **Regras de cobrança** (`/admin/configuracoes`) o super admin define a antecedência do aviso e a tolerância após o vencimento (0 a 60 dias cada). Os valores ficam no banco (`ConfiguracaoPlataforma`), valem para todas as empresas, são auditados e substituem `PDV_LICENCA_AVISO_DIAS` e `PDV_LICENCA_TOLERANCIA_DIAS`, que passam a ser só os valores iniciais. Todos os processos leem o banco a cada consulta e aplicam o valor novo na hora. Sem registro no banco, cada processo usa o próprio ambiente, que precisa ser igual em todos.
 
 Os avisos internos (`NotificacaoEmpresa`) aparecem no sino do topo para administrador e gerente:
 
@@ -117,7 +117,7 @@ Os avisos internos (`NotificacaoEmpresa`) aparecem no sino do topo para administ
 | `VENCIMENTO` | No dia do vencimento | `VENCIMENTO:licença:dia-do-vencimento` |
 | `ATRASO` | Depois do vencimento | `ATRASO:licença:dia-do-vencimento` |
 
-A chave é única por empresa. Chamadas simultâneas não duplicam o aviso, e uma renovação muda o dia do vencimento, marcando como lidos os avisos não lidos do período anterior. Para o administrador, o aviso traz "Pagar agora", que leva à tela Assinatura. `npm run notificacoes:enviar` gera os avisos de todas as empresas e envia por e-mail os pendentes, para os administradores com login em formato de e-mail e para o e-mail da empresa. Cada aviso tem no máximo 5 tentativas, em até 7 dias. Sem provedor de e-mail configurado, nada é enviado e os avisos internos continuam funcionando.
+A chave é única por empresa. Chamadas simultâneas não duplicam o aviso, e uma renovação muda o dia do vencimento, marcando como lidos os avisos não lidos do período anterior. Para o administrador, o aviso traz "Pagar agora", que leva à tela Assinatura. `npm run notificacoes:enviar` gera os avisos de todas as empresas e envia por e-mail os pendentes, para os administradores com login em formato de e-mail e para o e-mail da empresa. Cada aviso tem no máximo 5 tentativas, em até 7 dias. O controle é por destinatário (`EnvioNotificacao`): quem já recebeu não recebe de novo quando outro falha. Sem provedor de e-mail configurado, nada é enviado e os avisos internos continuam funcionando.
 
 ## Cobrança da mensalidade
 
@@ -188,7 +188,7 @@ O botão “Simular pagamento” do painel usa o mesmo `processarEventoPagamento
 
 ### Integração futura (Asaas ou Mercado Pago)
 
-Para um provedor real, implemente `ProvedorCobranca` (`src/lib/plataforma/cobranca/tipos.ts`) e registre-o em `obterProvedor`. O serviço não muda.
+Para um provedor real, implemente `ProvedorCobranca` (`src/lib/plataforma/cobranca/tipos.ts`) e registre-o em `obterProvedor`. A revisão da interface encontrou ajustes obrigatórios no serviço antes de um provedor real: veja [integracoes-externas.md](integracoes-externas.md).
 
 | Tarefa | Asaas | Mercado Pago |
 | --- | --- | --- |
@@ -201,6 +201,8 @@ Antes de integrar: confirmar tarifas, Pix recorrente, boleto, prazos de compensa
 
 ## Banco de dados
 
+**Versão 6:** valores operacionais em centavos inteiros ([detalhes](plano-centavos-v6.md)) e `EnvioNotificacao`, o envio de avisos por destinatário. SQLite: `007_centavos.sql` e `008_envios.sql`; PostgreSQL: `0003_v6.sql` e `0004_v6_envios.sql`.
+
 **Versão 5:** verificação em duas etapas (`SegundoFatorAdmin`, `CodigoRecuperacaoAdmin`), avisos (`NotificacaoEmpresa`), configuração da plataforma (`ConfiguracaoPlataforma`) e `TokenRedefinicaoSenha.finalidade` (redefinição ou convite). SQLite: `006_seguranca_notificacoes.sql`, com backup `antes-v5-*`; PostgreSQL: `0002_v5.sql`, aplicada como incremento sobre a v4.
 
 **Versão 4:** `005_pagamentos_usuarios.sql` adiciona à `CobrancaLicenca` método, link
@@ -211,7 +213,7 @@ de checkout, Pix copia e cola, dias concedidos, chave de idempotência e datas d
 
 Histórico: a versão do schema passou de **2** para **3** (`prisma/operational-migrations/004_admin.sql`, tabela `SessaoAdmin`). Nenhuma tabela operacional mudou.
 
-- `npm run db:init` em banco v2 publicado: backup `VACUUM INTO` em `backups/antes-v3-*.db`, depois a atualização numa transação.
+- `npm run db:init` em banco v2 publicado: backup `VACUUM INTO` em `backups/` (hoje `antes-v6-*.db`), depois a atualização numa transação.
 - Banco v2 com checksum diferente: recusado sem alteração.
 - Demonstração: `npm run demo:setup` atualiza `prisma/demo.db` pelo mesmo caminho.
 - O servidor **não** migra sozinho. Sem a atualização, as lojas funcionam, mas o login do painel falha por falta da tabela.
@@ -227,10 +229,11 @@ Implementado nesta versão: migração versionada, instalador, transferência e 
 
 ```bash
 npm run test:plataforma    # regras, exportação e integração com as rotas reais
-npm run test:operational   # inclui atualização v2/v3/v4 → v5 e contrato estático das rotas
+npm run test:operational   # inclui atualização v2 a v5 → v6, vendas simultâneas e contrato estático das rotas
 PDV_TEST_POSTGRES_URL=... npm run test:postgres   # mesma integração no PostgreSQL local + transferência
 npm run test:tenancy
 npm run test:pagamentos
+npm run test:entradas
 npm run test:indicadores
 npx tsc --noEmit
 npm run lint
@@ -242,11 +245,11 @@ npm run test:e2e           # inclui plataforma.spec.ts (com verificação em dua
 
 - **Cobrança real:** nenhum provedor integrado; os valores dos planos são definidos no painel.
 - **Configuração global:** aviso e tolerância são ajustados no painel, mas valem para todas as empresas; não há ajuste por cliente.
-- **E-mail sem provedor real:** avisos, convites e redefinição de senha usam a interface `ProvedorEmail`; só existe o simulado (fora de produção). WhatsApp não existe.
-- **E-mail pode repetir:** se o envio a um destinatário falhar, a nova tentativa reenvia o aviso a todos os destinatários daquele aviso.
+- **E-mail sem provedor real:** avisos e redefinição de senha usam a interface `ProvedorEmail`; só existe o simulado (fora de produção). WhatsApp não existe.
+- **E-mail pode repetir em caso de queda:** se o processo cair entre o envio e a gravação, a mensagem sai de novo, a menos que o provedor use a chave de idempotência.
 - **Sem cobrança automática:** a rotina agendada gera avisos, mas nada gera cobranças sozinho.
-- **Gestão do painel:** não há tela para bloquear empresa (`Empresa.status`), gerenciar outros super admins ou desativar planos. A senha dos funcionários é gerida pelo administrador da própria loja (tela Funcionários), não pelo painel.
+- **Gestão do painel:** não há tela para bloquear empresa (`Empresa.status`), gerenciar outros super admins ou desativar planos. A senha dos logins da loja é gerida pelo administrador dela (tela Funcionários), não pelo painel. A das demais contas depende de um provedor de e-mail ou da [recuperação pelo terminal](recuperacao-de-acesso.md).
 - **Exportação:** só vendas. Produtos, estoque e movimentações de caixa ainda não têm exportação.
 - **Reprocessamento:** eventos de webhook com erro ficam registrados, sem botão para reprocessar.
-- **Auditoria:** consulta só pela empresa (últimos 50); não há busca global nem retenção definida.
-- **2FA:** sem QR code (a chave é digitada ou aberta pelo link `otpauth://`), e sem rotação de `PDV_CHAVE_DADOS`: trocar a chave exige redefinir as contas do painel pelo terminal.
+- **Auditoria:** consulta só pela empresa (últimos 50); não há busca global nem retenção definida. Registros sem empresa, como os links emitidos pelo terminal, só aparecem no banco.
+- **2FA:** trocar `PDV_CHAVE_DADOS` ainda exige redefinir as contas do painel pelo terminal ([plano de rotação](rotacao-chaves.md)).

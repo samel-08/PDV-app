@@ -18,6 +18,7 @@ import {
   type Situacao,
 } from "@/components/admin/admin-api";
 import { SituacaoBadge } from "@/components/admin/situacao-badge";
+import { reaisParaCentavos } from "@/lib/dinheiro";
 
 type Detalhe = {
   id: string;
@@ -84,14 +85,14 @@ export default function AdminEmpresaPage({ params }: { params: Promise<{ id: str
     onError: (e: Error) => toast.push("error", e.message),
   });
   const cobranca = useMutation({
-    mutationFn: () =>
-      adminApi(`/api/admin/empresas/${encodeURIComponent(id)}/cobrancas`, {
+    mutationFn: async () => {
+      const valorCentavos = reaisParaCentavos(valor);
+      if (Number.isNaN(valorCentavos)) throw new Error("Informe um valor válido, como 99,90.");
+      return adminApi(`/api/admin/empresas/${encodeURIComponent(id)}/cobrancas`, {
         method: "POST",
-        body: JSON.stringify({
-          planoId: planoId || detalhe.data?.licenca?.plano.id,
-          valorCentavos: Math.round(Number(valor.replace(",", ".")) * 100),
-        }),
-      }),
+        body: JSON.stringify({ planoId: planoId || detalhe.data?.licenca?.plano.id, valorCentavos }),
+      });
+    },
     onSuccess: () => {
       toast.push("success", "Cobrança simulada criada.");
       setValor("");

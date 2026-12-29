@@ -3,6 +3,7 @@ import { tenantRoute } from "@/lib/tenant-route";
 import { CARGOS } from "@/lib/tenant-context";
 import { NextResponse } from "next/server";
 import { z } from "zod";
+import { reais } from "@/lib/dinheiro";
 import { prisma } from "@/lib/db";
 import {
   candidatosCodigoProduto,
@@ -42,7 +43,7 @@ export async function POST(req: Request) {
         );
       }
 
-      const quantidade = quantidadeDoSegmento(cfg, digits, produto.precoVenda);
+      const quantidade = quantidadeDoSegmento(cfg, digits, produto.precoVendaCentavos);
       if (quantidade == null) {
         return NextResponse.json(
           { error: "Não foi possível interpretar peso/valor no código." },
@@ -55,7 +56,7 @@ export async function POST(req: Request) {
           id: produto.id,
           codigo: produto.codigo,
           nome: produto.nome,
-          precoVenda: produto.precoVenda,
+          precoVenda: reais(produto.precoVendaCentavos),
         },
         quantidade,
       });

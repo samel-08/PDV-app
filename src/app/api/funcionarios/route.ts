@@ -13,7 +13,7 @@ const novoSchema = z.object({
 /** Funcionários da empresa da sessão. Só o administrador gerencia acessos. */
 export async function GET(req: Request) {
   return tenantRoute(req, ADMINS, async () =>
-    NextResponse.json({ funcionarios: await listarFuncionarios(contextoDaSessao(req)) }),
+    NextResponse.json(await listarFuncionarios(contextoDaSessao(req))),
   );
 }
 

@@ -4,6 +4,7 @@ import { NextResponse } from "next/server";
 import {
   parseFileBuffer,
   autoDetectMapping,
+  linhasDaPrevia,
 } from "@/lib/importar-produtos-flexivel";
 
 export const runtime = "nodejs";
@@ -40,7 +41,7 @@ export async function POST(req: Request) {
       const suggestedMapping = autoDetectMapping(parsed.headers);
 
       // Return only preview rows (max 20)
-      const previewRows = parsed.rows.slice(0, 20);
+      const previewRows = linhasDaPrevia(parsed.rows.slice(0, 20), suggestedMapping);
 
       return NextResponse.json({
         headers: parsed.headers,

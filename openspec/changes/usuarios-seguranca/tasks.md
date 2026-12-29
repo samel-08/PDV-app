@@ -30,7 +30,7 @@
 - [x] 5.2 Avisos sem duplicar, ciclo novo na renovação e "Pagar agora" para o administrador.
 - [x] 5.3 Rotina `notificacoes:enviar` com tentativas limitadas.
 - [x] 5.4 Regras de cobrança no painel (antecedência e tolerância), auditadas.
-- [ ] 5.5 E-mail entregue por provedor real; cada destinatário registrado separadamente, para não repetir o aviso a quem já recebeu.
+- [ ] 5.5 E-mail entregue por provedor real. O registro por destinatário foi feito na mudança `centavos-v6`.
 
 ## 6. Segurança do painel
 
@@ -38,8 +38,8 @@
 - [x] 6.2 Obrigatório em produção; readiness exige `PDV_CHAVE_DADOS`.
 - [x] 6.3 Painel mostra o motivo em 403, falha de rede ou de servidor, com nova tentativa.
 - [x] 6.4 CSP com nonce por resposta, testada no navegador (produção e desenvolvimento).
-- [ ] 6.5 QR code no cadastro do autenticador (biblioteca local, sem serviço externo).
-- [ ] 6.6 Rotação de `PDV_CHAVE_DADOS` sem redefinir as contas.
+- [x] 6.5 QR code no cadastro do autenticador (feito na mudança `centavos-v6`).
+- [ ] 6.6 Rotação de `PDV_CHAVE_DADOS` sem redefinir as contas (plano em `docs/rotacao-chaves.md`).
 
 ## 7. Validação
 
@@ -51,4 +51,4 @@
 ## 8. Centavos inteiros (v6)
 
 - [x] 8.1 Plano com escopo, regras de arredondamento, reconciliação, backup e rollback (`docs/plano-centavos-v6.md`).
-- [ ] 8.2 Implementação e validação: não iniciada, por decisão registrada no plano.
+- [x] 8.2 Implementação e validação: feitas na mudança `centavos-v6`.

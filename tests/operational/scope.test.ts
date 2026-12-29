@@ -360,7 +360,7 @@ test("cliente operacional é fail-closed, isolado também em transações e cont
           });
           const input = {
             itens: [{ produtoId: "prod_a", quantidade: 1 }],
-            pagamentos: [{ formaPagamento: "PIX" as const, valor: 10 }],
+            pagamentos: [{ formaPagamento: "PIX" as const, valorCentavos: 1_000 }],
             chaveIdempotencia: "finalizacao_teste_123456",
           };
           const sale = await finalizarVenda(input);

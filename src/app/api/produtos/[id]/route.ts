@@ -2,8 +2,11 @@ import { AccessError } from "@/lib/tenant-context";
 import { empresaId } from "@/lib/tenant-context";
 import { tenantRoute, MANAGERS } from "@/lib/tenant-route";
 import { NextResponse } from "next/server";
+import { emReais, gravarCentavos } from "@/lib/dinheiro";
 import { prisma } from "@/lib/db";
-import { produtoUpdateSchema } from "@/lib/validators";
+import { conferirSaldoLido, detalhesDoConflito, travarProduto } from "@/lib/estoque-service";
+import { bancoOcupado, transacaoOperacional } from "@/lib/transacao";
+import { mensagemDeErro, produtoUpdateSchema } from "@/lib/validators";
 import { markupFromPrecos } from "@/lib/produto-precos";
 
 type Ctx = { params: Promise<{ id: string }> };
@@ -23,29 +26,35 @@ export async function PATCH(req: Request, ctx: Ctx) {
             { status: 400 },
           );
       }
-      const cur = await prisma.produto.findUnique({ where: { id } });
-      if (!cur)
-        return NextResponse.json(
-          { error: "Produto não encontrado." },
-          { status: 404 },
-        );
-
-      const custo = parsed.precoCusto ?? cur.precoCusto;
-      const venda = parsed.precoVenda ?? cur.precoVenda;
-      const markupPercent = markupFromPrecos(custo, venda);
-
-      const { markupPercent: _m, ...rest } = parsed;
-      const p = await prisma.produto.update({
-        where: { id },
-        data: { empresaId: empresaId(), ...rest, markupPercent },
+      const { markupPercent: _m, precoCusto, precoVenda, estoqueAtual, estoqueAnterior, ...rest } = parsed;
+      const full = await transacaoOperacional(async (tx) => {
+        // Com a linha travada, uma venda simultânea entra inteira antes ou depois.
+        if (!(await travarProduto(tx, id))) throw new AccessError("Produto não encontrado.", 404);
+        const cur = await tx.produto.findUniqueOrThrow({ where: { id } });
+        if (estoqueAtual !== undefined) conferirSaldoLido(cur, estoqueAnterior);
+        await tx.produto.update({
+          where: { id },
+          data: {
+            empresaId: empresaId(),
+            ...rest,
+            ...(estoqueAtual === undefined ? {} : { estoqueAtual }),
+            ...(precoCusto === undefined ? {} : gravarCentavos({ precoCusto })),
+            ...(precoVenda === undefined ? {} : gravarCentavos({ precoVenda })),
+            markupPercent: markupFromPrecos(
+              precoCusto ?? cur.precoCustoCentavos,
+              precoVenda ?? cur.precoVendaCentavos,
+            ),
+          },
+        });
+        return tx.produto.findUnique({
+          where: { id },
+          include: { categoria: { select: { id: true, nome: true } } },
+        });
       });
-      const full = await prisma.produto.findUnique({
-        where: { id: p.id },
-        include: { categoria: { select: { id: true, nome: true } } },
-      });
-      return NextResponse.json(full);
+      return NextResponse.json(full && emReais(full));
     } catch (e: unknown) {
-      const msg = e instanceof Error ? e.message : "Erro ao atualizar.";
+      if (bancoOcupado(e)) throw e; // tenantRoute responde 409, "tente novamente"
+      const msg = mensagemDeErro(e, "Erro ao atualizar.");
       if (
         typeof e === "object" &&
         e &&
@@ -58,7 +67,7 @@ export async function PATCH(req: Request, ctx: Ctx) {
         );
       }
       return NextResponse.json(
-        { error: msg },
+        { error: msg, ...detalhesDoConflito(e) },
         { status: e instanceof AccessError ? e.status : 400 },
       );
     }
@@ -72,6 +81,7 @@ export async function DELETE(_req: Request, ctx: Ctx) {
       await prisma.produto.delete({ where: { id } });
       return NextResponse.json({ ok: true });
     } catch (e: unknown) {
+      if (bancoOcupado(e)) throw e;
       const code =
         typeof e === "object" && e && "code" in e
           ? (e as { code?: string }).code

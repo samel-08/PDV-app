@@ -9,10 +9,10 @@ import { muitasTentativas, respostaDeErro, SEM_CACHE } from "../resposta";
 
 export const runtime = "nodejs";
 const schema = z.object({ login: z.string().trim().min(1).max(254) });
-/** Tempo mínimo de resposta: conta existente e inexistente demoram o mesmo. */
+/** Tempo mínimo de resposta, igual para pedidos aceitos e recusados. */
 const RESPOSTA_MINIMA_MS = 400;
 const MENSAGEM =
-  "Se o login for um e-mail cadastrado e ativo, enviaremos um link para criar uma senha nova, válido por 30 minutos. Se não receber, peça um link ao administrador da sua loja.";
+  "Se o login for um e-mail cadastrado e ativo, enviaremos um link para criar uma senha nova, válido por 30 minutos. Se não receber, fale com o administrador da sua loja.";
 
 async function completarTempo(inicio: number) {
   const restante = RESPOSTA_MINIMA_MS - (Date.now() - inicio);
@@ -21,7 +21,8 @@ async function completarTempo(inicio: number) {
 
 /**
  * "Esqueci minha senha". A resposta é a mesma para qualquer login (existente,
- * inexistente, bloqueado ou sem e-mail), e o e-mail sai depois da resposta.
+ * inexistente, bloqueado ou sem e-mail). A conta só é consultada depois da
+ * resposta, então nem o tempo mostra se ela existe.
  */
 export async function POST(req: Request) {
   const inicio = Date.now();
@@ -34,11 +35,9 @@ export async function POST(req: Request) {
       await completarTempo(inicio);
       return muitasTentativas(limite.retryAfterSec);
     }
-    const mensagem = await solicitarRedefinicao(login, origemDosLinks(req), {
-      ip,
-      userAgent: req.headers.get("user-agent"),
-    });
-    if (mensagem) enviarDepoisDaResposta(mensagem);
+    const base = origemDosLinks(req);
+    const userAgent = req.headers.get("user-agent");
+    enviarDepoisDaResposta(() => solicitarRedefinicao(login, base, { ip, userAgent }));
     await completarTempo(inicio);
     return NextResponse.json({ ok: true, mensagem: MENSAGEM }, { status: 202, headers: SEM_CACHE });
   } catch (error) {

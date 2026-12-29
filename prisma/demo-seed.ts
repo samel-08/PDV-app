@@ -10,13 +10,15 @@ if (process.env.DATABASE_URL !== expected) {
 }
 const prisma = new PrismaClient();
 async function main() {
+  const email = (process.env.PDV_LOGIN_USER ?? "demo").trim().toLowerCase();
   const prepared = await provision(prisma, {
     empresaId: "demo_empresa",
     empresaNome: "Comércio Demonstração",
     nome: "Administrador da demonstração",
-    email: process.env.PDV_LOGIN_USER ?? "demo",
+    email,
     password: process.env.PDV_LOGIN_PASSWORD ?? "",
-    resetExisting: true,
+    // Na primeira preparação a conta ainda não existe, e a redefinição nunca cria.
+    resetExisting: (await prisma.usuario.count({ where: { email } })) > 0,
   });
   const empresaId = prepared.empresaId;
   await prisma.$transaction(async (tx) => {

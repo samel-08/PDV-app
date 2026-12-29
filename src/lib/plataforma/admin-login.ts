@@ -8,9 +8,10 @@ import { coreDb } from "@/lib/db-core";
 import { ADMIN_SESSION_MAX_AGE_SEC, createAdminJwt } from "@/lib/plataforma/admin-sessao";
 import { registrarAuditoria } from "@/lib/plataforma/auditoria";
 import { chaveLimite } from "@/lib/plataforma/limites";
+import { AccessError } from "@/lib/tenant-context";
 
 export async function abrirSessaoPainel(
-  usuario: { id: string; email: string },
+  usuario: { id: string; email: string; senhaHash: string },
   origem: { ip: string | null; userAgent: string | null },
   segundoFator: "TOTP" | "RECUPERACAO" | null,
 ) {
@@ -18,6 +19,12 @@ export async function abrirSessaoPainel(
   const sessaoId = randomUUID();
   const token = await createAdminJwt({ usuarioId: usuario.id, sessaoId });
   await coreDb.$transaction(async (tx) => {
+    // A senha conferida ainda é a atual? admin:create pode tê-la trocado no meio do login.
+    const { count } = await tx.usuario.updateMany({
+      where: { id: usuario.id, senhaHash: usuario.senhaHash, status: "ATIVO", roleGlobal: "SUPER_ADMIN" },
+      data: { updatedAt: agora },
+    });
+    if (count !== 1) throw new AccessError("Login ou senha inválidos, ou acesso não permitido ao painel.", 401);
     await tx.loginThrottle.deleteMany({ where: { id: chaveLimite("admin", usuario.email) } });
     await tx.sessaoAdmin.deleteMany({ where: { usuarioId: usuario.id, expiraEm: { lt: agora } } });
     await tx.sessaoAdmin.create({

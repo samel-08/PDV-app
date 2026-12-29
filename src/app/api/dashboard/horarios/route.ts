@@ -16,7 +16,7 @@ export async function GET(req: Request) {
     }
     const vendas = await prisma.venda.findMany({
       where: { status: "CONCLUIDA", createdAt: periodo },
-      select: { createdAt: true, total: true },
+      select: { createdAt: true, totalCentavos: true },
     });
     return NextResponse.json(agregarHorarios(vendas, inicio, fim));
   });

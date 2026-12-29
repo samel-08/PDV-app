@@ -3,6 +3,7 @@ import { empresaId } from "@/lib/tenant-context";
 import { tenantRoute, ADMINS } from "@/lib/tenant-route";
 import { CARGOS } from "@/lib/tenant-context";
 import { NextResponse } from "next/server";
+import { bancoOcupado } from "@/lib/transacao";
 import { prisma } from "@/lib/db";
 
 type EmpresaCampo =
@@ -88,6 +89,7 @@ export async function PATCH(req: Request) {
       });
       return NextResponse.json(config);
     } catch (e: unknown) {
+      if (bancoOcupado(e)) throw e; // tenantRoute responde 409, "tente novamente"
       const msg =
         e instanceof Error ? e.message : "Erro ao salvar configuração.";
       return NextResponse.json(

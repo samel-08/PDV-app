@@ -9,6 +9,7 @@ import {
   type Cargo,
   type TenantContext,
 } from "@/lib/tenant-context";
+import { bancoOcupado } from "@/lib/transacao";
 
 export const MANAGERS: readonly Cargo[] = ["ADMINISTRADOR", "GERENTE"];
 export const ADMINS: readonly Cargo[] = ["ADMINISTRADOR"];
@@ -160,7 +161,7 @@ export async function tenantRoute(
           ? 400
           : code === "P2025"
             ? 404
-            : ["P2002", "P2034", "P1008", "P2028"].includes(code)
+            : code === "P2002" || bancoOcupado(error)
               ? 409
               : code === "P2003"
                 ? 400

@@ -1,4 +1,5 @@
 /** Exportação de vendas em CSV para Excel em português (separador ";" e vírgula decimal). */
+import { centavosParaCampo } from "@/lib/dinheiro";
 import { diaNoFuso, FUSO_RELATORIO } from "@/lib/horarios-pico";
 
 const DIA_MS = 86_400_000;
@@ -33,7 +34,6 @@ export function celulaCsv(valor: string) {
   return /[";\n\r]/.test(seguro) ? `"${seguro.replace(/"/g, '""')}"` : seguro;
 }
 
-const reais = (n: number) => n.toFixed(2).replace(".", ",");
 const dataHora = new Intl.DateTimeFormat("pt-BR", {
   timeZone: FUSO_RELATORIO,
   day: "2-digit",
@@ -49,11 +49,11 @@ type VendaExportada = {
   numero: number;
   createdAt: Date;
   status: string;
-  total: number;
+  totalCentavos: number;
   formaPagamento: string;
-  valorRecebido: number;
-  troco: number;
-  pagamentos: { formaPagamento: string; valor: number }[];
+  valorRecebidoCentavos: number;
+  trocoCentavos: number;
+  pagamentos: { formaPagamento: string; valorCentavos: number }[];
 };
 
 export function csvVendas(vendas: VendaExportada[]) {
@@ -63,11 +63,11 @@ export function csvVendas(vendas: VendaExportada[]) {
       String(v.numero),
       dataHora.format(v.createdAt),
       v.status,
-      reais(v.total),
+      centavosParaCampo(v.totalCentavos),
       v.formaPagamento,
-      reais(v.valorRecebido),
-      reais(v.troco),
-      v.pagamentos.map((p) => `${p.formaPagamento} ${reais(p.valor)}`).join(" | "),
+      centavosParaCampo(v.valorRecebidoCentavos),
+      centavosParaCampo(v.trocoCentavos),
+      v.pagamentos.map((p) => `${p.formaPagamento} ${centavosParaCampo(p.valorCentavos)}`).join(" | "),
     ]),
   ];
   // BOM para o Excel reconhecer UTF-8 (acentos).

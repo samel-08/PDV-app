@@ -14,19 +14,30 @@
  *   depois da trava: dois administradores rebaixando um ao outro ao mesmo tempo
  *   não deixam a empresa sem administrador;
  * - mudar o cargo ou bloquear encerra as sessões do funcionário na empresa;
- * - nome e senha de quem também acessa outra empresa não mudam por aqui;
+ * - o login criado aqui recebe o código da empresa ("maria.k3x9fa"): escolher um
+ *   login nunca revela se ele existe em outra loja;
+ * - toda resposta é calculada SÓ com dados desta empresa. Nenhuma consulta conta
+ *   ou lê vínculos de outras: uma conta que também acessa outra loja se comporta
+ *   exatamente como uma que não acessa;
+ * - por isso a regra de nome e senha segue quem criou o login. Login com o código
+ *   desta loja é mantido por ela. Os demais (e-mails, criados pela plataforma)
+ *   são pessoais: o nome não muda aqui, e o link de senha vai só para o e-mail da
+ *   pessoa, nunca para a tela do administrador, que assim não assume uma conta
+ *   que pode abrir outra loja;
  * - cada alteração grava auditoria na mesma transação.
  */
 import { randomBytes } from "node:crypto";
 import type { Prisma } from "@prisma/client";
 import { coreDb } from "@/lib/db-core";
-import { enviarEmail, pareceEmail } from "@/lib/email";
+import { enviarEmail, pareceEmail, provedorEmail } from "@/lib/email";
 import { hashPassword, verifyPassword } from "@/lib/password";
 import { registrarAuditoria, type Ator } from "@/lib/plataforma/auditoria";
 import { LIMITES, registrarTentativa } from "@/lib/plataforma/limites";
+import { codigoDeLogin, loginDaLoja, TAMANHOS_CODIGO } from "@/lib/plataforma/login-loja";
 import {
   emitirToken,
   linkDeSenha,
+  travarConta,
   validarNovaSenha,
   VALIDADE_LINK,
   type FinalidadeToken,
@@ -34,6 +45,7 @@ import {
 import { AccessError, CARGOS, type Cargo, type TenantContext } from "@/lib/tenant-context";
 
 export { CARGOS };
+export { codigoDeLogin } from "@/lib/plataforma/login-loja";
 export { origemDosLinks } from "@/lib/plataforma/senha-tokens";
 
 export type ContextoFuncionarios = Pick<TenantContext, "usuarioId" | "empresaId" | "cargo" | "sessaoId"> & {
@@ -47,34 +59,61 @@ export type Funcionario = {
   login: string;
   cargo: Cargo;
   situacao: "ATIVO" | "BLOQUEADO" | "BLOQUEADO_PLATAFORMA";
-  /** Convite ou link de senha ainda não usado (pode já ter expirado). */
+  /** Convite ou link ainda não usado (pode já ter expirado). Sempre null numa conta da plataforma. */
   linkPendente: { finalidade: FinalidadeToken; expiraEm: Date; expirado: boolean } | null;
   sessoesAtivas: number;
-  /** Também acessa outra empresa: nome e senha são gerenciados pela plataforma. */
-  compartilhado: boolean;
+  /** Login não criado por esta loja: nome fixo e link de senha só por e-mail. */
+  gerenciadoPelaPlataforma: boolean;
   voce: boolean;
   criadoEm: Date;
 };
 
 export type LinkEntregue = {
-  /** Caminho com o token; a tela monta o endereço com a própria origem. */
-  caminho: string;
+  /** Caminho com o token; a tela monta o endereço. null quando foi só por e-mail. */
+  caminho: string | null;
   finalidade: FinalidadeToken;
   expiraEm: Date;
   emailEnviado: boolean;
 };
 
-const LOGIN = /^[a-z0-9][a-z0-9._@+-]{2,253}$/;
+const USUARIO = /^[a-z0-9][a-z0-9._-]{2,59}$/;
 const ORDEM_CARGO: Record<Cargo, number> = { ADMINISTRADOR: 0, GERENTE: 1, CAIXA: 2 };
 
-export function normalizarLogin(login: string) {
+function normalizarUsuario(login: string, empresaId: string) {
   const valor = login.trim().toLowerCase();
-  if (!LOGIN.test(valor))
+  // A regra vale para qualquer e-mail, exista ou não: a recusa não informa nada.
+  if (valor.includes("@"))
     throw new AccessError(
-      "Login inválido. Use de 3 a 254 caracteres: letras, números, ponto, hífen, sublinhado, @ ou +, sem espaços.",
+      "Use um nome de usuário, sem @. O sistema completa o login com o código da loja.",
       400,
     );
-  return valor;
+  const sufixo = `.${codigoDeLogin(empresaId)}`;
+  const usuario = valor.endsWith(sufixo) ? valor.slice(0, -sufixo.length) : valor;
+  if (!USUARIO.test(usuario))
+    throw new AccessError(
+      "Usuário inválido. Use de 3 a 60 caracteres: letras sem acento, números, ponto, hífen ou sublinhado.",
+      400,
+    );
+  return usuario;
+}
+
+/**
+ * Login livre para esta empresa. Só um funcionário da própria loja gera recusa.
+ * Se o login pertencer a outra (coincidência de código), usa um código mais
+ * longo sem avisar.
+ */
+async function escolherLogin(tx: Prisma.TransactionClient, empresaId: string, usuario: string) {
+  for (const tamanho of TAMANHOS_CODIGO) {
+    const login = `${usuario}.${codigoDeLogin(empresaId, tamanho)}`;
+    const existente = await tx.usuario.findUnique({
+      where: { email: login },
+      select: { empresas: { where: { empresaId }, select: { id: true } } },
+    });
+    if (!existente) return login;
+    if (existente.empresas.length)
+      throw new AccessError("Já existe um funcionário com este usuário na loja. Escolha outro.", 409, "LOGIN_EM_USO");
+  }
+  throw new AccessError("Não foi possível cadastrar agora. Tente novamente.", 409);
 }
 
 function normalizarNome(nome: string) {
@@ -121,27 +160,19 @@ async function confirmarAdministrador(tx: Prisma.TransactionClient, ctx: Context
 
 async function carregarAlvo(tx: Prisma.TransactionClient, empresaId: string, vinculoId: string) {
   const alvo = await tx.usuarioEmpresa.findFirst({
-    where: { id: vinculoId, empresaId },
+    // O mesmo filtro da lista: o que não aparece nela responde 404 aqui.
+    where: { id: vinculoId, empresaId, usuario: { roleGlobal: null } },
     select: {
       id: true,
       cargo: true,
       ativo: true,
       usuarioId: true,
-      usuario: {
-        select: {
-          nome: true,
-          email: true,
-          status: true,
-          roleGlobal: true,
-          _count: { select: { empresas: true } },
-        },
-      },
+      usuario: { select: { nome: true, email: true, status: true } },
     },
   });
   if (!alvo) throw new AccessError("Funcionário não encontrado.", 404);
-  if (alvo.usuario.roleGlobal)
-    throw new AccessError("Esta conta é gerenciada pela plataforma.", 403);
-  return alvo;
+  await travarConta(tx, alvo.usuarioId);
+  return { ...alvo, daLoja: loginDaLoja(alvo.usuario.email, empresaId) };
 }
 
 /** Defesa em profundidade: além de quem age, existe outro administrador ativo? */
@@ -187,6 +218,27 @@ async function encerrarSessoesDe(
   return count;
 }
 
+/**
+ * Quem deixa de administrar a loja pode ter guardado links de senha gerados para
+ * outros funcionários dela. Eles deixam de valer junto com o acesso.
+ */
+async function expirarLinksGeradosPor(
+  tx: Prisma.TransactionClient,
+  usuarioId: string,
+  empresaId: string,
+  agora: Date,
+) {
+  await tx.tokenRedefinicaoSenha.updateMany({
+    where: {
+      criadoPor: usuarioId,
+      usadoEm: null,
+      expiraEm: { gt: agora },
+      usuario: { empresas: { some: { empresaId } } },
+    },
+    data: { expiraEm: agora },
+  });
+}
+
 async function listar(ctx: ContextoFuncionarios, vinculoId?: string, agora = new Date()) {
   const vinculos = await coreDb.usuarioEmpresa.findMany({
     where: { empresaId: ctx.empresaId, usuario: { roleGlobal: null }, ...(vinculoId ? { id: vinculoId } : {}) },
@@ -201,7 +253,6 @@ async function listar(ctx: ContextoFuncionarios, vinculoId?: string, agora = new
           nome: true,
           email: true,
           status: true,
-          _count: { select: { empresas: true } },
           tokensSenha: {
             where: { usadoEm: null },
             orderBy: { criadoEm: "desc" },
@@ -224,7 +275,9 @@ async function listar(ctx: ContextoFuncionarios, vinculoId?: string, agora = new
   });
   const porUsuario = new Map(sessoes.map((s) => [s.usuarioId, s._count._all]));
   const lista: Funcionario[] = vinculos.map((v) => {
-    const token = v.usuario.tokensSenha[0];
+    const daLoja = loginDaLoja(v.usuario.email, ctx.empresaId);
+    // Numa conta da plataforma, o link pode ter vindo de outra loja ou da própria pessoa.
+    const token = daLoja ? v.usuario.tokensSenha[0] : undefined;
     return {
       id: v.id,
       nome: v.usuario.nome,
@@ -241,7 +294,7 @@ async function listar(ctx: ContextoFuncionarios, vinculoId?: string, agora = new
           }
         : null,
       sessoesAtivas: porUsuario.get(v.usuarioId) ?? 0,
-      compartilhado: v.usuario._count.empresas > 1,
+      gerenciadoPelaPlataforma: !daLoja,
       voce: v.usuarioId === ctx.usuarioId,
       criadoEm: v.createdAt,
     };
@@ -254,8 +307,8 @@ async function listar(ctx: ContextoFuncionarios, vinculoId?: string, agora = new
   );
 }
 
-export function listarFuncionarios(ctx: ContextoFuncionarios) {
-  return listar(ctx);
+export async function listarFuncionarios(ctx: ContextoFuncionarios) {
+  return { funcionarios: await listar(ctx), codigoLogin: codigoDeLogin(ctx.empresaId) };
 }
 
 async function obter(ctx: ContextoFuncionarios, vinculoId: string) {
@@ -266,8 +319,7 @@ async function obter(ctx: ContextoFuncionarios, vinculoId: string) {
 
 async function entregarLink(
   base: string | null,
-  login: string,
-  nome: string,
+  { login, nome, daLoja }: { login: string; nome: string; daLoja: boolean },
   emitido: { token: string; expiraEm: Date },
   finalidade: FinalidadeToken,
 ): Promise<LinkEntregue> {
@@ -294,7 +346,9 @@ async function entregarLink(
       ].join("\n"),
     });
   }
-  return { caminho, finalidade, expiraEm: emitido.expiraEm, emailEnviado };
+  if (!daLoja && !emailEnviado)
+    throw new AccessError("Não foi possível enviar o e-mail agora. Tente novamente.", 503);
+  return { caminho: daLoja ? caminho : null, finalidade, expiraEm: emitido.expiraEm, emailEnviado };
 }
 
 export async function criarFuncionario(
@@ -303,7 +357,7 @@ export async function criarFuncionario(
   base: string | null,
 ) {
   const nome = normalizarNome(entrada.nome);
-  const login = normalizarLogin(entrada.login);
+  const usuarioEscolhido = normalizarUsuario(entrada.login, ctx.empresaId);
   const cargo = validarCargo(entrada.cargo);
   // Até o convite ser aceito, a senha é o hash de um segredo descartado: o login
   // recusa a conta com o mesmo custo de qualquer outra (sem diferença de tempo).
@@ -313,9 +367,7 @@ export async function criarFuncionario(
     criado = await coreDb.$transaction(async (tx) => {
       await travarEmpresa(tx, ctx.empresaId);
       await confirmarAdministrador(tx, ctx);
-      const existente = await tx.usuario.findUnique({ where: { email: login }, select: { id: true } });
-      if (existente)
-        throw new AccessError("Este login já está em uso. Escolha outro.", 409, "LOGIN_EM_USO");
+      const login = await escolherLogin(tx, ctx.empresaId, usuarioEscolhido);
       const usuario = await tx.usuario.create({ data: { nome, email: login, senhaHash } });
       const vinculo = await tx.usuarioEmpresa.create({
         data: { usuarioId: usuario.id, empresaId: ctx.empresaId, cargo },
@@ -333,17 +385,17 @@ export async function criarFuncionario(
         entidadeId: vinculo.id,
         detalhes: { nome, login, cargo },
       });
-      return { vinculoId: vinculo.id, convite };
+      return { vinculoId: vinculo.id, login, convite };
     });
   } catch (error) {
-    // Mesmo login criado ao mesmo tempo em outra empresa: o índice único decide.
+    // Dentro da empresa a trava já ordena os cadastros; a mensagem não cita o login.
     if ((error as { code?: string }).code === "P2002")
-      throw new AccessError("Este login já está em uso. Escolha outro.", 409, "LOGIN_EM_USO");
+      throw new AccessError("Não foi possível cadastrar agora. Tente novamente.", 409);
     throw error;
   }
   return {
     funcionario: await obter(ctx, criado.vinculoId),
-    link: await entregarLink(base, login, nome, criado.convite, "CONVITE"),
+    link: await entregarLink(base, { login: criado.login, nome, daLoja: true }, criado.convite, "CONVITE"),
   };
 }
 
@@ -373,14 +425,15 @@ export async function alterarFuncionario(
         await garantirOutroAdministrador(tx, ctx.empresaId, alvo.id);
       await tx.usuarioEmpresa.update({ where: { id: alvo.id }, data: { cargo: cargoNovo } });
       sessoesEncerradas = await encerrarSessoesDe(tx, alvo.usuarioId, ctx.empresaId, agora);
+      if (alvo.cargo === "ADMINISTRADOR") await expirarLinksGeradosPor(tx, alvo.usuarioId, ctx.empresaId, agora);
       depois.cargo = cargoNovo;
     }
     if (nomeNovo !== undefined && nomeNovo !== alvo.usuario.nome) {
-      if (alvo.usuario._count.empresas > 1)
+      if (!alvo.daLoja)
         throw new AccessError(
-          "Este funcionário também acessa outra empresa; o nome dele só pode ser alterado pela plataforma.",
+          "Esta conta é gerenciada pela plataforma. Fale com o suporte para alterar o nome.",
           409,
-          "CONTA_COMPARTILHADA",
+          "CONTA_DA_PLATAFORMA",
         );
       await tx.usuario.update({ where: { id: alvo.usuarioId }, data: { nome: nomeNovo } });
       depois.nome = nomeNovo;
@@ -414,12 +467,11 @@ export async function bloquearFuncionario(
     if (alvo.cargo === "ADMINISTRADOR") await garantirOutroAdministrador(tx, ctx.empresaId, alvo.id);
     await tx.usuarioEmpresa.update({ where: { id: alvo.id }, data: { ativo: false } });
     const sessoesEncerradas = await encerrarSessoesDe(tx, alvo.usuarioId, ctx.empresaId, agora);
-    // Convite ou link de senha pendente deixa de valer se não houver outro acesso
-    // ativo. O registro fica (expirado) para a tela indicar o convite pendente.
-    const outrosAcessos = await tx.usuarioEmpresa.count({
-      where: { usuarioId: alvo.usuarioId, ativo: true, id: { not: alvo.id } },
-    });
-    if (outrosAcessos === 0)
+    await expirarLinksGeradosPor(tx, alvo.usuarioId, ctx.empresaId, agora);
+    // Os links pendentes de um login da loja deixam de valer. O registro fica
+    // (expirado) para a tela indicar o convite pendente. Os de uma conta da
+    // plataforma foram para o e-mail da pessoa e não abrem esta loja.
+    if (alvo.daLoja)
       await tx.tokenRedefinicaoSenha.updateMany({
         where: { usuarioId: alvo.usuarioId, usadoEm: null, expiraEm: { gt: agora } },
         data: { expiraEm: agora },
@@ -491,14 +543,19 @@ export async function encerrarSessoesFuncionario(
 }
 
 /**
- * Link de senha gerado pelo administrador para um funcionário que esqueceu a
- * senha ou perdeu o convite. Só para contas desta empresa apenas.
+ * Link de senha para um funcionário que esqueceu a senha ou perdeu o convite. Num
+ * login da loja, volta para o administrador entregar. Nos demais, vai só para o
+ * e-mail da pessoa.
  */
 export async function gerarLinkSenha(
   ctx: ContextoFuncionarios,
   vinculoId: string,
   base: string | null,
 ) {
+  // Por loja e vínculo: nada feito em outra loja conta aqui.
+  const limite = await registrarTentativa(LIMITES.gerarLinkSenha(ctx.empresaId, vinculoId));
+  if (limite.bloqueado)
+    throw new AccessError("Muitos links para este funcionário. Aguarde alguns minutos.", 429);
   const emitido = await coreDb.$transaction(async (tx) => {
     await travarEmpresa(tx, ctx.empresaId);
     await confirmarAdministrador(tx, ctx);
@@ -511,25 +568,28 @@ export async function gerarLinkSenha(
       );
     if (!alvo.ativo || alvo.usuario.status !== "ATIVO")
       throw new AccessError("Reative o funcionário antes de gerar um link de senha.", 409);
-    if (alvo.usuario._count.empresas > 1)
+    if (!alvo.daLoja && !(base && provedorEmail() && pareceEmail(alvo.usuario.email)))
       throw new AccessError(
-        "Este funcionário também acessa outra empresa; a senha dele não pode ser redefinida por aqui.",
+        "O link desta conta só pode ir para o e-mail da pessoa, e o envio de e-mails não está disponível. Fale com o suporte ou cadastre um login da loja para o funcionário.",
         409,
-        "CONTA_COMPARTILHADA",
+        "CONTA_DA_PLATAFORMA",
       );
     // Convite ainda não aceito continua sendo convite (nova validade completa).
-    const ultimo = await tx.tokenRedefinicaoSenha.findFirst({
-      where: { usuarioId: alvo.usuarioId },
-      orderBy: { criadoEm: "desc" },
-      select: { finalidade: true, usadoEm: true },
-    });
+    const ultimo = alvo.daLoja
+      ? await tx.tokenRedefinicaoSenha.findFirst({
+          where: { usuarioId: alvo.usuarioId },
+          orderBy: { criadoEm: "desc" },
+          select: { finalidade: true, usadoEm: true },
+        })
+      : null;
     const finalidade: FinalidadeToken =
       ultimo?.finalidade === "CONVITE" && !ultimo.usadoEm ? "CONVITE" : "REDEFINICAO";
     const token = await emitirToken(tx, {
       usuarioId: alvo.usuarioId,
       finalidade,
       validadeMs: finalidade === "CONVITE" ? VALIDADE_LINK.convite : VALIDADE_LINK.administrador,
-      criadoPor: ctx.usuarioId,
+      // Sem autor quando vai só para o e-mail: nenhum administrador o conheceu.
+      criadoPor: alvo.daLoja ? ctx.usuarioId : null,
     });
     await registrarAuditoria(tx, ator(ctx), {
       acao: "SENHA_LINK_GERADO",
@@ -538,10 +598,11 @@ export async function gerarLinkSenha(
       entidadeId: alvo.id,
       detalhes: { finalidade, expiraEm: token.expiraEm },
     });
-    return { token, finalidade, login: alvo.usuario.email, nome: alvo.usuario.nome };
+    const conta = { login: alvo.usuario.email, nome: alvo.usuario.nome, daLoja: alvo.daLoja };
+    return { token, finalidade, conta };
   });
   return {
-    link: await entregarLink(base, emitido.login, emitido.nome, emitido.token, emitido.finalidade),
+    link: await entregarLink(base, emitido.conta, emitido.token, emitido.finalidade),
     funcionario: await obter(ctx, vinculoId),
   };
 }
@@ -577,15 +638,10 @@ export async function alterarPropriaSenha(
     });
     if (count !== 1)
       throw new AccessError("A senha foi alterada em outro lugar. Entre novamente.", 409);
-    const sessoes = await tx.sessaoUsuario.updateMany({
-      where: {
-        usuarioId: ctx.usuarioId,
-        revogadaEm: null,
-        expiraEm: { gt: agora },
-        id: { not: ctx.sessaoId },
-      },
-      data: { revogadaEm: agora },
-    });
+    const outras = { usuarioId: ctx.usuarioId, revogadaEm: null, expiraEm: { gt: agora }, id: { not: ctx.sessaoId } };
+    // O registro desta empresa conta só as sessões dela: não indica acesso a outra.
+    const daEmpresa = await tx.sessaoUsuario.count({ where: { ...outras, empresaId: ctx.empresaId } });
+    const sessoes = await tx.sessaoUsuario.updateMany({ where: outras, data: { revogadaEm: agora } });
     await tx.sessaoAdmin.updateMany({
       where: { usuarioId: ctx.usuarioId, revogadaEm: null },
       data: { revogadaEm: agora },
@@ -596,7 +652,7 @@ export async function alterarPropriaSenha(
       empresaId: ctx.empresaId,
       entidade: "Usuario",
       entidadeId: ctx.usuarioId,
-      detalhes: { outrasSessoesEncerradas: sessoes.count },
+      detalhes: { outrasSessoesEncerradas: daEmpresa },
     });
     return { outrasSessoesEncerradas: sessoes.count };
   });

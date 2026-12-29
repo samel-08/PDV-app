@@ -3,9 +3,15 @@
  * Com mapeamento manual de colunas e detecção automática inteligente.
  */
 import * as XLSX from "xlsx";
-import { parse as csvParse } from "csv-parse/sync";
+import {
+  lerEstoqueDaCelula,
+  lerPrecoDaCelula,
+  separadorDasCelulas,
+  type Celula,
+} from "@/lib/dinheiro";
+import { digitosDoNumero } from "@/lib/numero";
 import type { UnidadeMedida } from "@/lib/validators";
-import { normalizeUnidadeMedida, parseDecimalValue } from "@/lib/csv-produtos-import";
+import { lerCsv, linhasComVirgulaPartida, normalizeUnidadeMedida, textoDoCsv } from "@/lib/csv-produtos-import";
 
 // --------------- Tipos ---------------
 
@@ -36,9 +42,12 @@ export const SYSTEM_FIELDS: { key: SystemField; label: string; required: boolean
 
 export type ColumnMapping = Record<SystemField, number | null>; // index of source column or null
 
+/** Linha de dados com o número que ela tem no arquivo, para as mensagens. */
+export type LinhaArquivo = { numero: number; celulas: Celula[]; problema?: string };
+
 export type ParsedFile = {
   headers: string[];
-  rows: string[][]; // all rows as string arrays
+  rows: LinhaArquivo[];
   totalRows: number;
   fileName: string;
 };
@@ -69,68 +78,102 @@ export function parseFileBuffer(buffer: Buffer, fileName: string): ParsedFile {
     return parseCsvBuffer(buffer, fileName);
   }
   if (ext === "xlsx" || ext === "xls") {
-    return parseExcelBuffer(buffer, fileName);
+    // Muitos sistemas gravam texto ou HTML com extensão .xls. A leitura do SheetJS
+    // para esses casos é americana e transforma "28,90" em 2890.
+    const binario = /^(PK|\xD0\xCF|\x09[\x00-\x08])/.test(buffer.toString("latin1", 0, 2));
+    if (binario) return parseExcelBuffer(buffer, fileName);
+    const texto = textoDoCsv(buffer).replace(/^\uFEFF/, "").trimStart();
+    // SYLK, formato antigo de planilha em texto: começa com ID;P e termina com um registro E.
+    const planilha = texto.startsWith("<") || (texto.startsWith("ID;P") && /\nE\s*$/.test(texto.slice(-10)));
+    if (!planilha) return parseCsvBuffer(buffer, fileName);
+    // Os acentos em escape do SYLK (ESC N) só são decodificados a partir dos bytes.
+    return parseExcelBuffer(texto.includes("\u001bN") ? buffer : texto, fileName);
   }
   throw new Error(`Formato de arquivo nao suportado: .${ext}. Use .csv, .xlsx ou .xls.`);
 }
 
 function parseCsvBuffer(buffer: Buffer, fileName: string): ParsedFile {
-  const text = buffer.toString("utf8").replace(/^\uFEFF/, "");
-
-  let records: string[][];
+  let linhas: ReturnType<typeof lerCsv>;
   try {
-    records = csvParse(text, {
-      skip_empty_lines: true,
-      trim: true,
-      relax_column_count: true,
-      bom: true,
-    }) as string[][];
-  } catch {
-    // Tentar com delimitador ;
-    try {
-      records = csvParse(text, {
-        delimiter: ";",
-        skip_empty_lines: true,
-        trim: true,
-        relax_column_count: true,
-        bom: true,
-      }) as string[][];
-    } catch (e2) {
-      throw new Error(
-        `Falha ao interpretar CSV: ${e2 instanceof Error ? e2.message : "erro desconhecido"}`
-      );
-    }
+    linhas = lerCsv(textoDoCsv(buffer));
+  } catch (e) {
+    throw new Error(
+      `Falha ao interpretar CSV: ${e instanceof Error ? e.message : "erro desconhecido"}`
+    );
   }
 
-  if (records.length === 0) {
+  const [cabecalho, ...dados] = linhas;
+  if (!cabecalho) {
     throw new Error("Arquivo vazio ou sem dados.");
   }
 
-  const headers = records[0]!.map((h) => h.trim());
-  const rows = records.slice(1);
-
-  return { headers, rows, totalRows: rows.length, fileName };
+  const headers = cabecalho.celulas.map((c) => c.texto);
+  return { headers, rows: dados, totalRows: dados.length, fileName };
 }
 
-function parseExcelBuffer(buffer: Buffer, fileName: string): ParsedFile {
-  const workbook = XLSX.read(buffer, { type: "buffer" });
+/**
+ * Guarda os dois lados da célula numérica. O VALOR serve a preços e estoques: o
+ * texto formatado é americano ("1,234.56") e só tem as casas visíveis. O TEXTO
+ * serve a códigos e nomes, onde a máscara faz parte do código ("REF0012").
+ * Datas e percentuais ficam só como texto: o número interno não é o que se vê.
+ */
+function lerCelulaExcel(celula: XLSX.CellObject | undefined): Celula {
+  // Fórmula que o programa de origem gravou sem calcular: não é uma célula vazia.
+  if (celula?.t === "z" && celula.f)
+    return { texto: "", problema: "há fórmula sem resultado. Abra e salve o arquivo no Excel" };
+  if (!celula || celula.t === "z" || celula.v === undefined) return { texto: "" };
+  const texto = String(celula.w ?? celula.v).trim();
+  if (celula.t === "e") return { texto, problema: `há célula com erro (${texto})` };
+  const formato = String(celula.z ?? "");
+  if (typeof celula.v !== "number" || celula.t !== "n") return { texto };
+  if (XLSX.SSF.is_date(formato) || formato.includes("%")) return { texto };
+  // Código de barras longo aparece como "7.89E+12": aí valem os dígitos.
+  if (!/^-?\d(\.\d+)?E[+-]\d+$/.test(texto)) return { texto, numero: celula.v };
+  const digitos = digitosDoNumero(celula.v);
+  return digitos
+    ? { texto: digitos, numero: celula.v }
+    : { texto, problema: `"${texto}" tem mais de 15 dígitos e o Excel já perdeu parte deles. Use uma coluna de texto` };
+}
+
+const CAMPOS_NUMERICOS = ["precoCusto", "precoVenda", "estoqueAtual", "estoqueMinimo"] as const;
+
+/** Prévia: as colunas de valor mostram o número que será lido, com vírgula decimal. */
+export function linhasDaPrevia(rows: LinhaArquivo[], mapping: ColumnMapping): string[][] {
+  const numericas = new Set<number | null>(CAMPOS_NUMERICOS.map((campo) => mapping[campo]));
+  return rows.map(({ celulas }) =>
+    celulas.map(({ texto, numero }, coluna) =>
+      numero !== undefined && numericas.has(coluna)
+        ? (digitosDoNumero(numero)?.replace(".", ",") ?? texto)
+        : texto,
+    ),
+  );
+}
+
+function parseExcelBuffer(conteudo: Buffer | string, fileName: string): ParsedFile {
+  // raw: as células de uma tabela HTML ficam como texto e seguem a regra de lib/numero.
+  const workbook = XLSX.read(conteudo, {
+    type: typeof conteudo === "string" ? "string" : "buffer", raw: true, cellNF: true, sheetStubs: true,
+  });
   const sheetName = workbook.SheetNames[0];
   if (!sheetName) throw new Error("Arquivo Excel vazio (sem planilhas).");
 
   const sheet = workbook.Sheets[sheetName]!;
-  const data: string[][] = XLSX.utils.sheet_to_json(sheet, {
-    header: 1,
-    defval: "",
-    blankrows: false,
-    rawNumbers: false,
-  }) as string[][];
+  if (!sheet["!ref"]) throw new Error("Planilha vazia.");
+  const { s: inicio, e: fim } = XLSX.utils.decode_range(sheet["!ref"]);
+  const colunas = Array.from({ length: fim.c - inicio.c + 1 }, (_, i) =>
+    XLSX.utils.encode_col(inicio.c + i),
+  );
+  const linhas: LinhaArquivo[] = [];
+  for (let r = inicio.r; r <= fim.r; r++) {
+    const celulas = colunas.map((coluna) => lerCelulaExcel(sheet[`${coluna}${r + 1}`]));
+    if (celulas.some((c) => c.texto || c.problema)) linhas.push({ numero: r + 1, celulas });
+  }
 
-  if (data.length === 0) throw new Error("Planilha vazia.");
-
-  const headers = data[0]!.map((h) => String(h ?? "").trim());
-  const rows = data.slice(1).map((row) => row.map((cell) => String(cell ?? "").trim()));
-
-  return { headers, rows, totalRows: rows.length, fileName };
+  // O cabeçalho é a primeira linha com texto; antes dela pode haver só fórmulas vazias.
+  const inicial = linhas.findIndex((linha) => linha.celulas.some((c) => c.texto));
+  const [cabecalho, ...rows] = linhas.slice(Math.max(0, inicial));
+  if (inicial < 0) throw new Error("Planilha vazia.");
+  return { headers: cabecalho.celulas.map((c) => c.texto), rows, totalRows: rows.length, fileName };
 }
 
 // --------------- Auto-deteccao de mapeamento ---------------
@@ -230,10 +273,10 @@ export function validateMapping(mapping: ColumnMapping): MappingValidation {
     warnings.push("Campo 'Categoria' nao mapeado. Sera usada 'Sem categoria'.");
   }
   if (mapping.precoCusto === null) {
-    warnings.push("Campo 'Preco de custo' nao mapeado. Sera usado 0.");
+    warnings.push("Campo 'Preço de custo' não mapeado. Será 0 nos produtos novos.");
   }
   if (mapping.estoqueAtual === null) {
-    warnings.push("Campo 'Estoque atual' nao mapeado. Sera usado 0.");
+    warnings.push("Campo 'Estoque atual' não mapeado. Será 0 nos produtos novos.");
   }
 
   return { valid: errors.length === 0, errors, warnings };
@@ -246,92 +289,119 @@ export type NormalizedImportRow = {
   codigo: string;
   nome: string;
   categoria: string;
-  precoCusto: number;
-  precoVenda: number;
+  precoCustoCentavos: number;
+  precoVendaCentavos: number;
   unidadeMedida: UnidadeMedida;
   estoqueAtual: number;
   estoqueMinimo: number;
   estoqueAtualMapped: boolean;
   estoqueMinimoMapped: boolean;
+  custoMapped: boolean;
+  /** Coluna mapeada e célula preenchida: em branco não muda um produto existente. */
+  unidadeInformada: boolean;
+  statusInformado: boolean;
   codigoBarras: string;
   ativo: boolean;
 };
 
-function parseStatus(raw: string): boolean {
-  const v = raw.trim().toLowerCase();
-  if (["inativo", "não", "nao", "false", "0", "n", "no"].includes(v)) return false;
-  return true; // default ativo
-}
+const ATIVO = ["ativo", "ativa", "a", "sim", "s", "yes", "y", "true", "verdadeiro", "1"];
+const INATIVO = ["inativo", "inativa", "i", "nao", "n", "no", "false", "falso", "0", "desativado", "desativada"];
 
-function parseStock(raw: string): number {
-  if (!raw.trim()) return 0;
-  const n = parseDecimalValue(raw);
-  return Number.isFinite(n) && n >= 0 ? Math.round(n * 100) / 100 : 0;
+/** Vazio vale ativo; texto desconhecido é null, e a linha é recusada. */
+function parseStatus(raw: string): boolean | null {
+  const v = normalizeForMatch(raw);
+  if (!v || ATIVO.includes(v)) return true;
+  return INATIVO.includes(v) ? false : null;
 }
 
 export function normalizeRows(
-  rows: string[][],
-  mapping: ColumnMapping
+  rows: LinhaArquivo[],
+  mapping: ColumnMapping,
+  /** Colunas do cabeçalho. */
+  colunas: number,
 ): { normalized: NormalizedImportRow[]; errors: ImportResultRow[] } {
   const normalized: NormalizedImportRow[] = [];
   const errors: ImportResultRow[] = [];
+  const celulaDe = (linha: LinhaArquivo, field: SystemField): Celula =>
+    linha.celulas[mapping[field] ?? -1] ?? { texto: "" };
+  // Um peso "0.500" não prova que o preço "1.234" seja decimal: os preços só
+  // aceitam a evidência dos próprios preços.
+  const separadorEm = (campos: readonly SystemField[]) =>
+    separadorDasCelulas(rows.flatMap((linha) => campos.map((f) => celulaDe(linha, f))));
+  const decimal = {
+    preco: separadorEm(["precoCusto", "precoVenda"]),
+    estoque: separadorEm(CAMPOS_NUMERICOS),
+  };
 
-  for (let i = 0; i < rows.length; i++) {
-    const row = rows[i]!;
-    const line = i + 2; // +1 for header, +1 for 1-based
+  const mapeadas = (...campos: SystemField[]) => campos.flatMap((f) => mapping[f] ?? []);
+  const partidas = linhasComVirgulaPartida(rows, colunas, {
+    precos: mapeadas("precoCusto", "precoVenda"),
+    estoques: mapeadas("estoqueAtual", "estoqueMinimo"),
+    unidade: mapping.unidadeMedida,
+  });
 
-    const getValue = (field: SystemField): string => {
-      const idx = mapping[field];
-      if (idx === null || idx === undefined) return "";
-      return (row[idx] ?? "").trim();
-    };
+  for (const linha of rows) {
+    const line = linha.numero;
+    const getValue = (field: SystemField) => celulaDe(linha, field).texto.trim();
 
     const nome = getValue("nome");
     if (!nome) {
       // Linha vazia - ignorar silenciosamente
-      if (row.every((cell) => !cell.trim())) continue;
+      if (linha.celulas.every((cell) => !cell.texto.trim() && !cell.problema)) continue;
       errors.push({ line, status: "erro", message: "Nome do produto vazio." });
       continue;
     }
 
-    const precoVendaRaw = getValue("precoVenda");
-    const precoVenda = parseDecimalValue(precoVendaRaw);
-    if (!Number.isFinite(precoVenda) || precoVenda < 0) {
-      errors.push({ line, status: "erro", message: `Preco de venda invalido: "${precoVendaRaw}" para "${nome}".` });
+    // Vazio vale zero, menos no preço de venda. Valor ilegível recusa a linha:
+    // gravar zero no lugar apagaria o custo ou o estoque sem ninguém notar.
+    const daLinha = new Set([
+      linha.problema ?? partidas.get(linha),
+      // A coluna do código de barras não é gravada: um erro nela não afeta o produto.
+      ...Object.entries(mapping).map(([campo, coluna]) =>
+        campo === "codigoBarras" ? undefined : linha.celulas[coluna ?? -1]?.problema,
+      ),
+    ]);
+    const problemas = [...daLinha].filter((problema) => problema !== undefined);
+    const ler = (field: SystemField, rotulo: string, leitor: typeof lerPrecoDaCelula, obrigatorio = false) => {
+      const celula = celulaDe(linha, field);
+      if (celula.problema || (!obrigatorio && !celula.texto.trim() && celula.numero === undefined)) return 0;
+      const { valor, erro } = leitor(celula, leitor === lerPrecoDaCelula ? decimal.preco : decimal.estoque);
+      if (erro !== null) problemas.push(`${rotulo}: ${erro}`);
+      return valor ?? 0;
+    };
+    const precoVendaCentavos = ler("precoVenda", "Preço de venda", lerPrecoDaCelula, true);
+    const precoCustoCentavos = ler("precoCusto", "Preço de custo", lerPrecoDaCelula);
+    const estoqueAtual = ler("estoqueAtual", "Estoque atual", lerEstoqueDaCelula);
+    const estoqueMinimo = ler("estoqueMinimo", "Estoque mínimo", lerEstoqueDaCelula);
+    const unidadeMedida = normalizeUnidadeMedida(getValue("unidadeMedida"));
+    if (!unidadeMedida) problemas.push(`Unidade "${getValue("unidadeMedida")}" não reconhecida. Use KG, UN, CX ou G`);
+    const ativo = parseStatus(getValue("status"));
+    if (ativo === null) problemas.push(`Status "${getValue("status")}" não reconhecido. Use ativo ou inativo, ou deixe a coluna sem mapear`);
+    if (problemas.length || !unidadeMedida || ativo === null) {
+      errors.push({ line, status: "erro", message: `"${nome}" não foi importado. ${problemas.join("; ")}` });
       continue;
     }
 
-    const precoCustoRaw = getValue("precoCusto");
-    let precoCusto = 0;
-    if (precoCustoRaw) {
-      const parsed = parseDecimalValue(precoCustoRaw);
-      precoCusto = Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
-    }
-
-    const unRaw = getValue("unidadeMedida") || "UN";
-    const unidadeMedida = normalizeUnidadeMedida(unRaw) ?? "UN";
-
     const codigo = getValue("codigo").slice(0, 64);
     const categoria = getValue("categoria") || "Sem categoria";
-    const estoqueAtual = parseStock(getValue("estoqueAtual"));
-    const estoqueMinimo = parseStock(getValue("estoqueMinimo"));
-    const estoqueAtualMapped = mapping.estoqueAtual !== null && mapping.estoqueAtual !== undefined;
-    const estoqueMinimoMapped = mapping.estoqueMinimo !== null && mapping.estoqueMinimo !== undefined;
+    const mapeado = (field: SystemField) => mapping[field] !== null && mapping[field] !== undefined;
     const codigoBarras = getValue("codigoBarras").slice(0, 64);
-    const ativo = getValue("status") ? parseStatus(getValue("status")) : true;
 
     normalized.push({
       line,
       codigo,
       nome: nome.slice(0, 500),
       categoria: categoria.slice(0, 80),
-      precoCusto: Math.round(precoCusto * 100) / 100,
-      precoVenda: Math.round(precoVenda * 100) / 100,
+      precoCustoCentavos,
+      precoVendaCentavos,
       unidadeMedida,
       estoqueAtual,
       estoqueMinimo,
-      estoqueAtualMapped,
-      estoqueMinimoMapped,
+      estoqueAtualMapped: mapeado("estoqueAtual"),
+      estoqueMinimoMapped: mapeado("estoqueMinimo"),
+      custoMapped: mapeado("precoCusto"),
+      unidadeInformada: getValue("unidadeMedida") !== "",
+      statusInformado: getValue("status") !== "",
       codigoBarras,
       ativo,
     });

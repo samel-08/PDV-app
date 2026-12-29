@@ -109,7 +109,7 @@ export default function ImportarTabelaPage() {
     if (mapping.nome === null) errors.push("Campo obrigatorio 'Nome/Descricao' nao mapeado.");
     if (mapping.precoVenda === null) errors.push("Campo obrigatorio 'Preco de venda' nao mapeado.");
     if (mapping.codigo === null) warnings.push("Codigo sera gerado automaticamente.");
-    if (mapping.precoCusto === null) warnings.push("Custo sera 0.");
+    if (mapping.precoCusto === null) warnings.push("Custo será 0 nos produtos novos. Os já cadastrados mantêm o custo atual.");
     if (mapping.categoria === null) warnings.push("Categoria sera 'Sem categoria'.");
     return { valid: errors.length === 0, errors, warnings };
   }
@@ -358,6 +358,13 @@ export default function ImportarTabelaPage() {
                   />
                   Atualizar com os dados da tabela
                 </label>
+                {mode === "atualizar" && mapping?.estoqueAtual != null ? (
+                  <p className="flex items-start gap-1 text-xs text-amber-700 dark:text-amber-300">
+                    <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" aria-hidden />
+                    O estoque da tabela substitui o saldo atual. Vendas feitas depois que o arquivo foi gerado não serão
+                    descontadas. Para manter o saldo, volte e deixe &quot;Estoque atual&quot; sem mapear.
+                  </p>
+                ) : null}
               </div>
             </div>
           </div>
@@ -426,7 +433,8 @@ export default function ImportarTabelaPage() {
               </table>
               {result.detalhes.length > 100 && (
                 <p className="mt-2 text-xs text-zinc-500">
-                  Mostrando 100 de {result.detalhes.length} registros. Baixe o relatorio completo acima.
+                  Mostrando 100 de {result.detalhes.length} registros.
+                  {result.erros > 0 && " O relatório de erros, acima, traz todos os erros."}
                 </p>
               )}
             </div>
