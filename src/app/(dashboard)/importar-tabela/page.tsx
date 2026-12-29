@@ -358,6 +358,13 @@ export default function ImportarTabelaPage() {
                   />
                   Atualizar com os dados da tabela
                 </label>
+                {mode === "atualizar" && mapping?.estoqueAtual != null ? (
+                  <p className="flex items-start gap-1 text-xs text-amber-700 dark:text-amber-300">
+                    <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" aria-hidden />
+                    O estoque da tabela substitui o saldo atual. Vendas feitas depois que o arquivo foi gerado não serão
+                    descontadas. Para manter o saldo, volte e deixe &quot;Estoque atual&quot; sem mapear.
+                  </p>
+                ) : null}
               </div>
             </div>
           </div>

@@ -180,6 +180,57 @@ test("operação em centavos pelas rotas reais", async (t) => {
       assert.equal(await saldo(id), 6.4); // 10 − 4,2 + 0,6
     });
 
+    const editar = async (id: string, corpo: unknown) =>
+      ler(await produto(pedido(corpo, {}, "PATCH"), { params: Promise.resolve({ id }) }));
+    const ajustar = (produtoId: string, quantidade: number, estoqueAnterior?: number) =>
+      chamar("estoque", { produtoId, tipo: "AJUSTE", quantidade, motivo: "Contagem", estoqueAnterior });
+
+    await t.test("saldo gravado por uma tela antiga é recusado, sem apagar a venda feita nesse meio-tempo", async () => {
+      const id = await criarProduto(5, 10);
+      // O cadastro e o ajuste foram abertos com saldo 10; depois saíram 2,5.
+      assert.equal((await vender([[id, 2.5]], [["PIX", 12.5]])).status, 201);
+      for (const r of [await editar(id, { nome: "Novo nome", precoVenda: 9, estoqueAtual: 12, estoqueAnterior: 10 }), await ajustar(id, 12, 10)]) {
+        assert.deepEqual([r.status, r.corpo.codigo, r.corpo.estoqueAtual], [409, "ESTOQUE_ALTERADO", 7.5]);
+        assert.match(String(r.corpo.error), /era 10 e agora é 7,5\. Nada foi salvo/);
+      }
+      const intacto = await db.produto.findUniqueOrThrow({ where: { id } });
+      assert.deepEqual([intacto.estoqueAtual, intacto.precoVendaCentavos, intacto.nome === "Novo nome"], [7.5, 500, false]);
+      assert.equal(await db.movimentacaoEstoque.count({ where: { produtoId: id, tipo: "AJUSTE" } }), 0);
+      // Sem dizer qual saldo foi visto, o valor absoluto também não é aceito.
+      assert.deepEqual([(await editar(id, { estoqueAtual: 12 })).status, (await ajustar(id, 12)).status, await saldo(id)], [400, 400, 7.5]);
+      // Mudar só o preço ou dar entrada não depende do saldo que estava na tela.
+      assert.deepEqual([(await editar(id, { precoVenda: 6 })).status, await saldo(id)], [200, 7.5]);
+      assert.equal((await chamar("estoque", { produtoId: id, tipo: "ENTRADA", quantidade: 1, motivo: "Compra" })).corpo.estoqueAtual, 8.5);
+      // Com o saldo conferido, a alteração passa.
+      assert.equal((await editar(id, { estoqueAtual: 12, estoqueAnterior: 8.5 })).corpo.estoqueAtual, 12);
+      assert.equal((await ajustar(id, 0.125, 12)).corpo.estoqueAtual, 0.125);
+      assert.equal((await editar("inexistente", { precoVenda: 1 })).status, 404);
+    });
+
+    await t.test("edições e ajustes em paralelo com vendas: nenhuma baixa se perde", async () => {
+      for (let rodada = 0; rodada < 5; rodada++) {
+        const id = await criarProduto(1, 10);
+        const vendas = Array.from({ length: 4 }, () => () => vender([[id, 1]], [["PIX", 1]]));
+        const gravacoes = [() => editar(id, { estoqueAtual: 50, estoqueAnterior: 10 }), () => ajustar(id, 90, 10), () => editar(id, { precoVenda: 1, nome: "Só o nome" })];
+        // As gravações entram em posições diferentes da disputa a cada rodada.
+        const ordem = [...vendas.slice(0, rodada % 5), ...gravacoes, ...vendas.slice(rodada % 5)];
+        const respostas = await Promise.all(ordem.map((f) => f()));
+        const [editou, ajustou, nome] = respostas.slice(rodada % 5, (rodada % 5) + 3);
+        assert.equal(nome.status, 200);
+        assert.equal(respostas.filter((r) => r.status === 201).length, 4, JSON.stringify(respostas.map((r) => r.corpo.error)));
+        const aceitas = [editou, ajustou].filter((r) => r.status === 200);
+        assert.ok(aceitas.length <= 1, "duas gravações sobre o mesmo saldo lido não valem juntas");
+        for (const r of [editou, ajustou]) assert.ok([200, 409].includes(r.status), JSON.stringify(r));
+        // Aceita só com o saldo ainda em 10, isto é, antes das 4 vendas.
+        const inicial = editou.status === 200 ? 50 : ajustou.status === 200 ? 90 : 10;
+        assert.equal(await saldo(id), inicial - 4, `rodada ${rodada}`);
+      }
+      const id = await criarProduto(1, 10);
+      const disputa = await Promise.all([20, 30, 40].map((estoqueAtual) => editar(id, { estoqueAtual, estoqueAnterior: 10 })));
+      assert.deepEqual(disputa.map((r) => r.status).sort(), [200, 409, 409]);
+      assert.equal(await saldo(id), disputa.find((r) => r.status === 200)?.corpo.estoqueAtual);
+    });
+
     await t.test("importação de Excel pelas rotas reais grava os centavos certos e recusa o ambíguo", async () => {
       const livro = XLSX.utils.book_new();
       const folha = XLSX.utils.aoa_to_sheet([

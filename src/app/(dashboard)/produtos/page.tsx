@@ -69,6 +69,22 @@ function formatPct(n: number): string {
 
 const estoqueDoCadastro = (p: Produto) => quantidadeParaCampo(p.estoqueAtual ?? 0);
 
+/** O saldo mudou depois que a tela foi aberta; traz o saldo atual para ela se corrigir. */
+class EstoqueAlterado extends Error {
+  constructor(
+    message: string,
+    readonly estoqueAtual: number,
+  ) {
+    super(message);
+  }
+}
+async function lerResposta(r: Response, padrao: string) {
+  const j = await r.json().catch(() => ({}));
+  if (r.ok) return j;
+  if (j.codigo === "ESTOQUE_ALTERADO") throw new EstoqueAlterado(j.error, j.estoqueAtual);
+  throw new Error(j.error ?? padrao);
+}
+
 export default function ProdutosPage() {
   const qc = useQueryClient();
   const toast = useToast();
@@ -165,18 +181,23 @@ export default function ProdutosPage() {
           tipo: ajusteTipo,
           quantidade: quantidadeDoCampo(ajusteQtd),
           motivo: ajusteMotivo,
+          estoqueAnterior: ajusteProduto!.estoqueAtual,
         }),
       });
-      const j = await r.json().catch(() => ({}));
-      if (!r.ok) throw new Error(j.error ?? "Erro no ajuste");
-      return j;
+      return lerResposta(r, "Erro no ajuste");
     },
     onSuccess: async () => {
       toast.push("success", "Estoque ajustado.");
       setAjusteOpen(false);
       await qc.invalidateQueries({ queryKey: ["produtos"] });
     },
-    onError: (e: Error) => toast.push("error", e.message),
+    onError: (e: Error) => {
+      toast.push("error", e.message);
+      if (!(e instanceof EstoqueAlterado)) return;
+      setAjusteProduto((p) => p && { ...p, estoqueAtual: e.estoqueAtual });
+      setAjusteQtd("");
+      void qc.invalidateQueries({ queryKey: ["produtos"] });
+    },
   });
 
   function atualizarMarkupAPartirDaVenda(vendaStr: string) {
@@ -244,7 +265,10 @@ export default function ProdutosPage() {
         // cadastro aberto não pode ser desfeita ao salvar.
         ...(editing && estoqueAtual === estoqueDoCadastro(editing)
           ? {}
-          : { estoqueAtual: quantidadeDoCampo(estoqueAtual) }),
+          : {
+              estoqueAtual: quantidadeDoCampo(estoqueAtual),
+              ...(editing ? { estoqueAnterior: editing.estoqueAtual } : {}),
+            }),
         estoqueMinimo: quantidadeDoCampo(estoqueMinimo),
         categoriaId: categoriaId ? categoriaId : null,
         ativo: ativoForm,
@@ -255,9 +279,7 @@ export default function ProdutosPage() {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(payload),
         });
-        const j = await r.json().catch(() => ({}));
-        if (!r.ok) throw new Error(j.error ?? "Erro ao atualizar");
-        return j;
+        return lerResposta(r, "Erro ao atualizar");
       }
       const r = await fetch("/api/produtos", {
         method: "POST",
@@ -274,7 +296,16 @@ export default function ProdutosPage() {
       await qc.invalidateQueries({ queryKey: ["produtos"] });
       await qc.invalidateQueries({ queryKey: ["dashboard"] });
     },
-    onError: (e: Error) => toast.push("error", e.message),
+    onError: (e: Error) => {
+      toast.push("error", e.message);
+      if (!(e instanceof EstoqueAlterado) || !editing) return;
+      // O campo volta para o saldo atual: salvar de novo sem conferir não o altera.
+      const atual = { ...editing, estoqueAtual: e.estoqueAtual };
+      setEditing(atual);
+      setEstoqueAtual(estoqueDoCadastro(atual));
+      setTab("estoque");
+      void qc.invalidateQueries({ queryKey: ["produtos"] });
+    },
   });
 
   const deleteMutation = useMutation({

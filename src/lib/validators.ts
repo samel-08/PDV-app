@@ -5,6 +5,12 @@ import { MAXIMO_ESTOQUE, MAXIMO_QUANTIDADE_VENDA } from "@/lib/numero";
 export const UNIDADES = ["KG", "UN", "CX", "G"] as const;
 export type UnidadeMedida = (typeof UNIDADES)[number];
 
+/** Primeira mensagem de validação, em vez da lista de erros em JSON. */
+export function mensagemDeErro(e: unknown, padrao: string) {
+  if (e instanceof z.ZodError) return e.issues[0]?.message ?? padrao;
+  return e instanceof Error ? e.message : padrao;
+}
+
 /**
  * Valor em reais vindo da API (número, ou texto com ponto decimal), entregue em
  * CENTAVOS inteiros. No máximo duas casas e R$ 9.999.999,99.
@@ -51,7 +57,10 @@ export const produtoCreateSchema = z.object({
   ativo: z.coerce.boolean().optional().default(true),
 });
 
-export const produtoUpdateSchema = produtoCreateSchema.partial();
+/** Saldo que estava na tela quando a pessoa digitou o novo; ver `conferirSaldoLido`. */
+const estoqueAnterior = quantidadeEstoque().optional();
+
+export const produtoUpdateSchema = produtoCreateSchema.partial().extend({ estoqueAnterior });
 
 export const categoriaCreateSchema = z.object({
   nome: z.string().min(1, "Informe o nome da categoria.").max(80),
@@ -100,6 +109,7 @@ export const ajusteEstoqueSchema = z.object({
   tipo: z.enum(["ENTRADA", "SAIDA", "AJUSTE"]),
   quantidade: quantidadeEstoque().refine((n) => n > 0, "Quantidade deve ser positiva."),
   motivo: z.string().min(1, "Motivo é obrigatório.").max(200),
+  estoqueAnterior,
 });
 
 export const configBalancaSchema = z

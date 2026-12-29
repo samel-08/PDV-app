@@ -6,7 +6,7 @@ import { NextResponse } from "next/server";
 import type { Prisma } from "@prisma/client";
 import { emReais, gravarCentavos, reais } from "@/lib/dinheiro";
 import { prisma } from "@/lib/db";
-import { produtoCreateSchema } from "@/lib/validators";
+import { mensagemDeErro, produtoCreateSchema } from "@/lib/validators";
 import { markupFromPrecos, margemFromPrecos } from "@/lib/produto-precos";
 import { contemTexto } from "@/lib/db-provedor";
 
@@ -92,7 +92,7 @@ export async function POST(req: Request) {
       });
       return NextResponse.json(full && emReais(full), { status: 201 });
     } catch (e: unknown) {
-      const msg = e instanceof Error ? e.message : "Erro ao salvar.";
+      const msg = mensagemDeErro(e, "Erro ao salvar.");
       if (
         typeof e === "object" &&
         e &&

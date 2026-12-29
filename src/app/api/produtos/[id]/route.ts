@@ -4,7 +4,9 @@ import { tenantRoute, MANAGERS } from "@/lib/tenant-route";
 import { NextResponse } from "next/server";
 import { emReais, gravarCentavos } from "@/lib/dinheiro";
 import { prisma } from "@/lib/db";
-import { produtoUpdateSchema } from "@/lib/validators";
+import { conferirSaldoLido, detalhesDoConflito, travarProduto } from "@/lib/estoque-service";
+import { transacaoOperacional } from "@/lib/transacao";
+import { mensagemDeErro, produtoUpdateSchema } from "@/lib/validators";
 import { markupFromPrecos } from "@/lib/produto-precos";
 
 type Ctx = { params: Promise<{ id: string }> };
@@ -24,35 +26,34 @@ export async function PATCH(req: Request, ctx: Ctx) {
             { status: 400 },
           );
       }
-      const cur = await prisma.produto.findUnique({ where: { id } });
-      if (!cur)
-        return NextResponse.json(
-          { error: "Produto não encontrado." },
-          { status: 404 },
-        );
-
-      const { markupPercent: _m, precoCusto, precoVenda, ...rest } = parsed;
-      const markupPercent = markupFromPrecos(
-        precoCusto ?? cur.precoCustoCentavos,
-        precoVenda ?? cur.precoVendaCentavos,
-      );
-      const p = await prisma.produto.update({
-        where: { id },
-        data: {
-          empresaId: empresaId(),
-          ...rest,
-          ...(precoCusto === undefined ? {} : gravarCentavos({ precoCusto })),
-          ...(precoVenda === undefined ? {} : gravarCentavos({ precoVenda })),
-          markupPercent,
-        },
-      });
-      const full = await prisma.produto.findUnique({
-        where: { id: p.id },
-        include: { categoria: { select: { id: true, nome: true } } },
+      const { markupPercent: _m, precoCusto, precoVenda, estoqueAtual, estoqueAnterior, ...rest } = parsed;
+      const full = await transacaoOperacional(async (tx) => {
+        // Com a linha travada, uma venda simultânea entra inteira antes ou depois.
+        if (!(await travarProduto(tx, id))) throw new AccessError("Produto não encontrado.", 404);
+        const cur = await tx.produto.findUniqueOrThrow({ where: { id } });
+        if (estoqueAtual !== undefined) conferirSaldoLido(cur, estoqueAnterior);
+        await tx.produto.update({
+          where: { id },
+          data: {
+            empresaId: empresaId(),
+            ...rest,
+            ...(estoqueAtual === undefined ? {} : { estoqueAtual }),
+            ...(precoCusto === undefined ? {} : gravarCentavos({ precoCusto })),
+            ...(precoVenda === undefined ? {} : gravarCentavos({ precoVenda })),
+            markupPercent: markupFromPrecos(
+              precoCusto ?? cur.precoCustoCentavos,
+              precoVenda ?? cur.precoVendaCentavos,
+            ),
+          },
+        });
+        return tx.produto.findUnique({
+          where: { id },
+          include: { categoria: { select: { id: true, nome: true } } },
+        });
       });
       return NextResponse.json(full && emReais(full));
     } catch (e: unknown) {
-      const msg = e instanceof Error ? e.message : "Erro ao atualizar.";
+      const msg = mensagemDeErro(e, "Erro ao atualizar.");
       if (
         typeof e === "object" &&
         e &&
@@ -65,7 +66,7 @@ export async function PATCH(req: Request, ctx: Ctx) {
         );
       }
       return NextResponse.json(
-        { error: msg },
+        { error: msg, ...detalhesDoConflito(e) },
         { status: e instanceof AccessError ? e.status : 400 },
       );
     }
