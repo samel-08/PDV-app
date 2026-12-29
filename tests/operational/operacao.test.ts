@@ -160,6 +160,52 @@ test("operação em centavos pelas rotas reais", async (t) => {
       assert.equal(new Set(numeros).size, 5);
     });
 
+    await t.test("estoque negativo só com a opção ligada, na venda e na saída", async () => {
+      const id = await criarProduto(1, 1);
+      const saida = () => chamar("estoque", { produtoId: id, tipo: "SAIDA", quantidade: 1.5, motivo: "Quebra" });
+      assert.deepEqual([(await vender([[id, 2]], [["PIX", 2]])).status, (await saida()).status, await saldo(id)], [409, 409, 1]);
+      await db.configSistema.update({ where: { empresaId: "loja" }, data: { permitirEstoqueNegativo: true } });
+      try {
+        assert.deepEqual([(await vender([[id, 2]], [["PIX", 2]])).status, (await saida()).status, await saldo(id)], [201, 200, -2.5]);
+      } finally {
+        await db.configSistema.update({ where: { empresaId: "loja" }, data: { permitirEstoqueNegativo: false } });
+      }
+    });
+
+    /** As gravações das rotas falham com o erro dado, como num banco ocupado além do limite. */
+    const comBancoOcupado = async (erro: { code?: string; message?: string }, executar: () => Promise<Resposta[]>) => {
+      const { prisma } = await import("../../src/lib/db");
+      const cliente = prisma as unknown as { $transaction: unknown; produto: object; categoria: object };
+      const original = { $transaction: cliente.$transaction, produto: cliente.produto, categoria: cliente.categoria };
+      const recusar = () => Promise.reject(Object.assign(new Error(erro.message ?? "ocupado"), erro));
+      const semCriar = (modelo: object) => new Proxy(modelo, { get: (alvo, campo) => (campo === "create" ? recusar : Reflect.get(alvo, campo)) });
+      Object.assign(cliente, { $transaction: recusar, produto: semCriar(original.produto), categoria: semCriar(original.categoria) });
+      try {
+        for (const r of await executar())
+          assert.deepEqual([r.status, r.corpo.error], [409, "A operação conflitou com outra alteração. Tente novamente."], JSON.stringify(erro));
+      } finally {
+        Object.assign(cliente, original);
+      }
+    };
+
+    await t.test("banco ocupado responde 409 para tentar de novo, sem gravar", async () => {
+      const id = await criarProduto(1, 10);
+      const { POST: criarCategoria } = await import("../../src/app/api/categorias/route");
+      for (const erro of [
+        { code: "P1008" }, { code: "P2024" }, { code: "P2028" }, { code: "P2034" },
+        { message: 'ConnectorError(ConnectorError { kind: QueryError(PostgresError { code: "40P01", message: "deadlock detected" }) })' },
+      ])
+        await comBancoOcupado(erro, async () => [
+          await vender([[id, 1]], [["PIX", 1]]),
+          await chamar("estoque", { produtoId: id, tipo: "ENTRADA", quantidade: 1, motivo: "Compra" }),
+          await chamar("produtos", { nome: "Ocupado", codigo: "OCUPADO", precoCusto: 0, precoVenda: 1, estoqueAtual: 0 }),
+          await ler(await criarCategoria(pedido({ nome: "Ocupada" }))),
+          await chamar("sangria", { valor: 1 }),
+          await chamar("fechar", {}),
+        ]);
+      assert.equal(await saldo(id), 10);
+    });
+
     await t.test("mesma chave em paralelo gera uma venda; dados diferentes são recusados", async () => {
       const id = await criarProduto(7.77, 10);
       const chave = randomUUID();
@@ -198,6 +244,8 @@ test("operação em centavos pelas rotas reais", async (t) => {
       assert.equal(await db.movimentacaoEstoque.count({ where: { produtoId: id, tipo: "AJUSTE" } }), 0);
       // Sem dizer qual saldo foi visto, o valor absoluto também não é aceito.
       assert.deepEqual([(await editar(id, { estoqueAtual: 12 })).status, (await ajustar(id, 12)).status, await saldo(id)], [400, 400, 7.5]);
+      // Um grama de diferença já é outra contagem.
+      assert.deepEqual([(await editar(id, { estoqueAtual: 12, estoqueAnterior: 7.501 })).status, (await ajustar(id, 12, 7.499)).status], [409, 409]);
       // Mudar só o preço ou dar entrada não depende do saldo que estava na tela.
       assert.deepEqual([(await editar(id, { precoVenda: 6 })).status, await saldo(id)], [200, 7.5]);
       assert.equal((await chamar("estoque", { produtoId: id, tipo: "ENTRADA", quantidade: 1, motivo: "Compra" })).corpo.estoqueAtual, 8.5);
@@ -302,6 +350,7 @@ test("operação em centavos pelas rotas reais", async (t) => {
     });
 
     await t.test("abrir duas vezes ao mesmo tempo deixa um só caixa aberto", async () => {
+      await comBancoOcupado({ code: "P2028" }, async () => [await chamar("abrir", { valorInicial: 1 })]);
       const r = await Promise.all([chamar("abrir", { valorInicial: 1 }), chamar("abrir", { valorInicial: 2 })]);
       assert.deepEqual(r.map((x) => x.status).sort(), [201, 400]);
       await fechar();

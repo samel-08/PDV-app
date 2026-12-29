@@ -1,5 +1,6 @@
 import { tenantRoute, MANAGERS } from "@/lib/tenant-route";
 import { NextResponse } from "next/server";
+import { bancoOcupado } from "@/lib/transacao";
 import { prisma } from "@/lib/db";
 
 type Ctx = { params: Promise<{ id: string }> };
@@ -11,6 +12,7 @@ export async function DELETE(_req: Request, ctx: Ctx) {
       await prisma.categoria.delete({ where: { id } });
       return NextResponse.json({ ok: true });
     } catch (e: unknown) {
+      if (bancoOcupado(e)) throw e; // tenantRoute responde 409, "tente novamente"
       const code =
         typeof e === "object" && e && "code" in e
           ? (e as { code?: string }).code

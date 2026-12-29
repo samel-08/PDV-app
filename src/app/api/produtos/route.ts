@@ -3,6 +3,7 @@ import { empresaId } from "@/lib/tenant-context";
 import { tenantRoute, MANAGERS } from "@/lib/tenant-route";
 import { CARGOS } from "@/lib/tenant-context";
 import { NextResponse } from "next/server";
+import { bancoOcupado } from "@/lib/transacao";
 import type { Prisma } from "@prisma/client";
 import { emReais, gravarCentavos, reais } from "@/lib/dinheiro";
 import { prisma } from "@/lib/db";
@@ -92,6 +93,7 @@ export async function POST(req: Request) {
       });
       return NextResponse.json(full && emReais(full), { status: 201 });
     } catch (e: unknown) {
+      if (bancoOcupado(e)) throw e; // tenantRoute responde 409, "tente novamente"
       const msg = mensagemDeErro(e, "Erro ao salvar.");
       if (
         typeof e === "object" &&

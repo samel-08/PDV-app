@@ -1,7 +1,7 @@
 import { prisma } from "@/lib/db";
 import { provedorAtual } from "@/lib/db-provedor";
 
-type Transacao = Parameters<Parameters<typeof prisma.$transaction>[0]>[0];
+export type Transacao = Parameters<Parameters<typeof prisma.$transaction>[0]>[0];
 
 /** No globalThis porque cada rota do Next pode ter a própria cópia do módulo. */
 const fila = globalThis as unknown as { pdvFilaEscrita?: Promise<unknown> };
@@ -26,5 +26,7 @@ export function transacaoOperacional<T>(
 
 /** Banco ou linha ocupados além do limite: nada foi gravado e vale tentar de novo. */
 export function bancoOcupado(erro: unknown): boolean {
-  return ["P1008", "P2028", "P2034"].includes((erro as { code?: string } | null)?.code ?? "");
+  const { code, message } = (erro ?? {}) as { code?: string; message?: string };
+  // Impasse e espera por trava do PostgreSQL podem chegar sem o código do Prisma.
+  return ["P1008", "P2024", "P2028", "P2034"].includes(code ?? "") || /PostgresError \{ code: "(40P01|40001|55P03)"/.test(message ?? "");
 }

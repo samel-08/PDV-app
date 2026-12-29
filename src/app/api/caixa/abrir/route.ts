@@ -3,7 +3,7 @@ import { empresaId } from "@/lib/tenant-context";
 import { tenantRoute, MANAGERS } from "@/lib/tenant-route";
 import { NextResponse } from "next/server";
 import { emReais, gravarCentavos } from "@/lib/dinheiro";
-import { transacaoOperacional } from "@/lib/transacao";
+import { bancoOcupado, transacaoOperacional } from "@/lib/transacao";
 import { MOV_TIPO, getCaixaAberto } from "@/lib/caixa-service";
 import { caixaAbrirSchema } from "@/lib/validators";
 
@@ -39,6 +39,7 @@ export async function POST(req: Request) {
       });
       return NextResponse.json(emReais(sessao), { status: 201 });
     } catch (e: unknown) {
+      if (bancoOcupado(e)) throw e; // tenantRoute responde 409, "tente novamente"
       const msg = e instanceof Error ? e.message : "Erro ao abrir caixa.";
       return NextResponse.json(
         { error: msg },

@@ -81,6 +81,7 @@ export async function DELETE(_req: Request, ctx: Ctx) {
       await prisma.produto.delete({ where: { id } });
       return NextResponse.json({ ok: true });
     } catch (e: unknown) {
+      if (bancoOcupado(e)) throw e;
       const code =
         typeof e === "object" && e && "code" in e
           ? (e as { code?: string }).code

@@ -2,6 +2,7 @@ import { AccessError } from "@/lib/tenant-context";
 import { tenantRoute, ADMINS } from "@/lib/tenant-route";
 import { CARGOS } from "@/lib/tenant-context";
 import { NextResponse } from "next/server";
+import { bancoOcupado } from "@/lib/transacao";
 import { getConfigBalanca, updateConfigBalanca } from "@/lib/balanca-config";
 import { configBalancaSchema } from "@/lib/validators";
 
@@ -29,6 +30,7 @@ export async function PUT(req: Request) {
       const cfg = await getConfigBalanca();
       return NextResponse.json(cfg);
     } catch (e: unknown) {
+      if (bancoOcupado(e)) throw e; // tenantRoute responde 409, "tente novamente"
       const msg = e instanceof Error ? e.message : "Erro ao salvar.";
       return NextResponse.json(
         { error: msg },

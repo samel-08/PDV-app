@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import { empresaId } from "@/lib/tenant-context";
 /**
  * Executa a importacao flexivel de produtos no banco.
@@ -5,7 +6,10 @@ import { empresaId } from "@/lib/tenant-context";
  */
 import { gravarCentavos } from "@/lib/dinheiro";
 import { prisma } from "@/lib/db";
+import { travarProduto } from "@/lib/estoque-service";
+import { gravarEmLotes } from "@/lib/importar-em-lotes";
 import { markupFromPrecos } from "@/lib/produto-precos";
+import type { Transacao } from "@/lib/transacao";
 import type {
   NormalizedImportRow,
   ImportResult,
@@ -13,198 +17,109 @@ import type {
   ImportMode,
 } from "@/lib/importar-produtos-flexivel";
 
-const BATCH_SIZE = 25;
+/** Linha com o código definitivo e, se o produto já existe, o id dele. */
+type Linha = NormalizedImportRow & { produtoId?: string };
 
-function isPrismaUnique(e: unknown): boolean {
-  return (
-    typeof e === "object" &&
-    e !== null &&
-    "code" in e &&
-    (e as { code: string }).code === "P2002"
-  );
+/** Os códigos de um arquivo saem no mesmo milissegundo: quem evita a repetição é o sorteio. */
+function generateCodigo(): string {
+  return `AUTO-${Date.now().toString(36)}-${randomBytes(6).toString("hex")}`.toUpperCase();
 }
 
-function generateCodigo(): string {
-  const ts = Date.now().toString(36);
-  const rand = Math.random().toString(36).slice(2, 6);
-  return `AUTO-${ts}-${rand}`.toUpperCase();
+async function categoriaDaLinha(tx: Transacao, nome: string): Promise<string | null> {
+  if (!nome || nome === "Sem categoria") return null;
+  const { id } = await tx.categoria.upsert({
+    where: { empresaId_nome: { empresaId: empresaId(), nome } },
+    create: { empresaId: empresaId(), nome },
+    update: {},
+  });
+  return id;
+}
+
+async function gravar(tx: Transacao, row: Linha): Promise<ImportResultRow> {
+  const categoriaId = await categoriaDaLinha(tx, row.categoria);
+  if (!row.produtoId) {
+    await tx.produto.create({
+      data: {
+        empresaId: empresaId(),
+        codigo: row.codigo,
+        nome: row.nome,
+        ...gravarCentavos({ precoCusto: row.precoCustoCentavos, precoVenda: row.precoVendaCentavos }),
+        markupPercent: markupFromPrecos(row.precoCustoCentavos, row.precoVendaCentavos),
+        unidadeMedida: row.unidadeMedida,
+        estoqueAtual: row.estoqueAtual,
+        estoqueMinimo: row.estoqueMinimo,
+        categoriaId,
+        ativo: row.ativo,
+      },
+    });
+    return { line: row.line, status: "criado", message: `"${row.codigo}" — ${row.nome}` };
+  }
+  // Coluna sem mapear não é zero nem "UN": o produto mantém o que tem.
+  const custoCentavos = row.custoMapped
+    ? row.precoCustoCentavos
+    : (await tx.produto.findUniqueOrThrow({ where: { id: row.produtoId } })).precoCustoCentavos;
+  await tx.produto.update({
+    where: { id: row.produtoId },
+    data: {
+      empresaId: empresaId(),
+      nome: row.nome,
+      ...(row.custoMapped ? gravarCentavos({ precoCusto: custoCentavos }) : {}),
+      ...gravarCentavos({ precoVenda: row.precoVendaCentavos }),
+      markupPercent: markupFromPrecos(custoCentavos, row.precoVendaCentavos),
+      ...(row.unidadeInformada ? { unidadeMedida: row.unidadeMedida } : {}),
+      ...(row.estoqueAtualMapped ? { estoqueAtual: row.estoqueAtual } : {}),
+      ...(row.estoqueMinimoMapped ? { estoqueMinimo: row.estoqueMinimo } : {}),
+      ...(categoriaId ? { categoriaId } : {}),
+      ...(row.statusInformado ? { ativo: row.ativo } : {}),
+    },
+  });
+  return { line: row.line, status: "atualizado", message: `"${row.codigo}" atualizado.` };
 }
 
 export async function importarProdutosFlexivel(
   rows: NormalizedImportRow[],
   mode: ImportMode,
 ): Promise<ImportResult> {
-  let criados = 0;
-  let atualizados = 0;
-  let ignorados = 0;
-  let erros = 0;
-  const detalhes: ImportResultRow[] = [];
-
-  // Pre-fetch existing codes and barcodes
-  const existingProducts = await prisma.produto.findMany({
-    select: { id: true, codigo: true },
-  });
-  const codeToId = new Map(existingProducts.map((p) => [p.codigo, p.id]));
+  const existentes = await prisma.produto.findMany({ select: { id: true, codigo: true } });
+  const codeToId = new Map(existentes.map((p) => [p.codigo, p.id]));
   const seenInFile = new Set<string>();
-
-  for (let offset = 0; offset < rows.length; offset += BATCH_SIZE) {
-    const batch = rows.slice(offset, offset + BATCH_SIZE);
-    await prisma.$transaction(
-      async (tx) => {
-        for (const row of batch) {
-          try {
-            // Generate code if empty
-            const codigo = row.codigo || generateCodigo();
-
-            // Check duplicates in file
-            const uniqueKey = codigo.toLowerCase();
-            if (seenInFile.has(uniqueKey)) {
-              ignorados += 1;
-              detalhes.push({
-                line: row.line,
-                status: "ignorado",
-                message: `Codigo "${codigo}" repetido no arquivo.`,
-              });
-              continue;
-            }
-            seenInFile.add(uniqueKey);
-
-            // Check if product exists
-            const existingId = codeToId.get(codigo);
-            if (existingId) {
-              if (mode === "ignorar") {
-                ignorados += 1;
-                detalhes.push({
-                  line: row.line,
-                  status: "ignorado",
-                  message: `Codigo "${codigo}" ja existe.`,
-                });
-                continue;
-              }
-
-              // mode === "atualizar"
-              let categoriaId: string | null = null;
-              if (row.categoria && row.categoria !== "Sem categoria") {
-                const cat = await tx.categoria.upsert({
-                  where: {
-                    empresaId_nome: {
-                      empresaId: empresaId(),
-                      nome: row.categoria,
-                    },
-                  },
-                  create: { empresaId: empresaId(), nome: row.categoria },
-                  update: {},
-                });
-                categoriaId = cat.id;
-              }
-
-              const markupPercent = markupFromPrecos(
-                row.precoCustoCentavos,
-                row.precoVendaCentavos,
-              );
-              await tx.produto.update({
-                where: { id: existingId },
-                data: {
-                  empresaId: empresaId(),
-                  nome: row.nome,
-                  ...gravarCentavos({
-                    precoCusto: row.precoCustoCentavos,
-                    precoVenda: row.precoVendaCentavos,
-                  }),
-                  markupPercent,
-                  unidadeMedida: row.unidadeMedida,
-                  ...(row.estoqueAtualMapped
-                    ? { estoqueAtual: row.estoqueAtual }
-                    : {}),
-                  ...(row.estoqueMinimoMapped
-                    ? { estoqueMinimo: row.estoqueMinimo }
-                    : {}),
-                  ...(categoriaId ? { categoriaId } : {}),
-                  ativo: row.ativo,
-                },
-              });
-              atualizados += 1;
-              detalhes.push({
-                line: row.line,
-                status: "atualizado",
-                message: `"${codigo}" atualizado.`,
-              });
-              continue;
-            }
-
-            // Create new product
-            let categoriaId: string | null = null;
-            if (row.categoria && row.categoria !== "Sem categoria") {
-              const cat = await tx.categoria.upsert({
-                where: {
-                  empresaId_nome: {
-                    empresaId: empresaId(),
-                    nome: row.categoria,
-                  },
-                },
-                create: { empresaId: empresaId(), nome: row.categoria },
-                update: {},
-              });
-              categoriaId = cat.id;
-            }
-
-            const markupPercent = markupFromPrecos(
-              row.precoCustoCentavos,
-              row.precoVendaCentavos,
-            );
-            await tx.produto.create({
-              data: {
-                empresaId: empresaId(),
-                codigo,
-                nome: row.nome,
-                ...gravarCentavos({
-                  precoCusto: row.precoCustoCentavos,
-                  precoVenda: row.precoVendaCentavos,
-                }),
-                markupPercent,
-                unidadeMedida: row.unidadeMedida,
-                estoqueAtual: row.estoqueAtual,
-                estoqueMinimo: row.estoqueMinimo,
-                categoriaId,
-                ativo: row.ativo,
-              },
-            });
-            codeToId.set(codigo, "new");
-            criados += 1;
-            detalhes.push({
-              line: row.line,
-              status: "criado",
-              message: `"${codigo}" — ${row.nome}`,
-            });
-          } catch (e) {
-            if (isPrismaUnique(e)) {
-              ignorados += 1;
-              detalhes.push({
-                line: row.line,
-                status: "ignorado",
-                message: `Codigo duplicado (concorrencia).`,
-              });
-            } else {
-              erros += 1;
-              detalhes.push({
-                line: row.line,
-                status: "erro",
-                message: e instanceof Error ? e.message : "Erro ao gravar.",
-              });
-            }
-          }
-        }
-      },
-      { maxWait: 30_000, timeout: 120_000 },
-    );
+  const ignoradas: ImportResultRow[] = [];
+  const linhas: Linha[] = [];
+  for (const row of rows) {
+    const codigo = row.codigo || generateCodigo();
+    const produtoId = codeToId.get(codigo);
+    const repetido = seenInFile.has(codigo.toLowerCase());
+    seenInFile.add(codigo.toLowerCase());
+    if (repetido || (produtoId && mode === "ignorar"))
+      ignoradas.push({
+        line: row.line,
+        status: "ignorado",
+        message: repetido ? `Código "${codigo}" repetido no arquivo.` : `Código "${codigo}" já existe.`,
+      });
+    else linhas.push({ ...row, codigo, produtoId });
   }
 
+  const gravadas = await gravarEmLotes(linhas, {
+    // A mesma ordem das vendas: uma venda simultânea espera, em vez de se travarem.
+    travar: async (tx, lote) => {
+      for (const id of lote.flatMap((row) => row.produtoId ?? []).sort()) await travarProduto(tx, id);
+    },
+    gravar,
+    recusar: (row, { duplicada, mensagem }): ImportResultRow => ({
+      line: row.line,
+      status: duplicada ? "ignorado" : "erro",
+      message: `"${row.codigo}" (${row.nome}): ${mensagem}`,
+    }),
+  });
+
+  const detalhes = [...ignoradas, ...gravadas].sort((a, b) => a.line - b.line);
+  const total = (status: ImportResultRow["status"]) => detalhes.filter((d) => d.status === status).length;
   return {
     totalLinhas: rows.length,
-    criados,
-    atualizados,
-    ignorados,
-    erros,
+    criados: total("criado"),
+    atualizados: total("atualizado"),
+    ignorados: total("ignorado"),
+    erros: total("erro"),
     detalhes,
   };
 }
