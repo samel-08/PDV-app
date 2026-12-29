@@ -47,7 +47,13 @@ export function reaisParaCentavos(texto: string): number {
  * Célula de planilha: o texto e, quando a célula é numérica, o valor guardado.
  * `problema` explica por que ela não pode ser usada; a linha inteira é recusada.
  */
-export type Celula = { texto: string; numero?: number; problema?: string };
+export type Celula = {
+  texto: string;
+  numero?: number;
+  problema?: string;
+  /** CSV separado por vírgulas, sem aspas: pode ser só um pedaço de um número com vírgula. */
+  solta?: boolean;
+};
 
 const semMoeda = (texto: string) => texto.trim().replace(/^R\$\s*/i, "");
 

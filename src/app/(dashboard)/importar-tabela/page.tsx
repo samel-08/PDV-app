@@ -109,7 +109,7 @@ export default function ImportarTabelaPage() {
     if (mapping.nome === null) errors.push("Campo obrigatorio 'Nome/Descricao' nao mapeado.");
     if (mapping.precoVenda === null) errors.push("Campo obrigatorio 'Preco de venda' nao mapeado.");
     if (mapping.codigo === null) warnings.push("Codigo sera gerado automaticamente.");
-    if (mapping.precoCusto === null) warnings.push("Custo sera 0.");
+    if (mapping.precoCusto === null) warnings.push("Custo será 0 nos produtos novos. Os já cadastrados mantêm o custo atual.");
     if (mapping.categoria === null) warnings.push("Categoria sera 'Sem categoria'.");
     return { valid: errors.length === 0, errors, warnings };
   }
@@ -433,7 +433,8 @@ export default function ImportarTabelaPage() {
               </table>
               {result.detalhes.length > 100 && (
                 <p className="mt-2 text-xs text-zinc-500">
-                  Mostrando 100 de {result.detalhes.length} registros. Baixe o relatorio completo acima.
+                  Mostrando 100 de {result.detalhes.length} registros.
+                  {result.erros > 0 && " O relatório de erros, acima, traz todos os erros."}
                 </p>
               )}
             </div>

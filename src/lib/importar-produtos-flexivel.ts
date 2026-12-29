@@ -11,7 +11,7 @@ import {
 } from "@/lib/dinheiro";
 import { digitosDoNumero } from "@/lib/numero";
 import type { UnidadeMedida } from "@/lib/validators";
-import { lerCsv, normalizeUnidadeMedida, textoDoCsv } from "@/lib/csv-produtos-import";
+import { lerCsv, linhasComVirgulaPartida, normalizeUnidadeMedida, textoDoCsv } from "@/lib/csv-produtos-import";
 
 // --------------- Tipos ---------------
 
@@ -78,7 +78,16 @@ export function parseFileBuffer(buffer: Buffer, fileName: string): ParsedFile {
     return parseCsvBuffer(buffer, fileName);
   }
   if (ext === "xlsx" || ext === "xls") {
-    return parseExcelBuffer(buffer, fileName);
+    // Muitos sistemas gravam texto ou HTML com extensão .xls. A leitura do SheetJS
+    // para esses casos é americana e transforma "28,90" em 2890.
+    const binario = /^(PK|\xD0\xCF|\x09[\x00-\x08])/.test(buffer.toString("latin1", 0, 2));
+    if (binario) return parseExcelBuffer(buffer, fileName);
+    const texto = textoDoCsv(buffer).replace(/^\uFEFF/, "").trimStart();
+    // SYLK, formato antigo de planilha em texto: começa com ID;P e termina com um registro E.
+    const planilha = texto.startsWith("<") || (texto.startsWith("ID;P") && /\nE\s*$/.test(texto.slice(-10)));
+    if (!planilha) return parseCsvBuffer(buffer, fileName);
+    // Os acentos em escape do SYLK (ESC N) só são decodificados a partir dos bytes.
+    return parseExcelBuffer(texto.includes("\u001bN") ? buffer : texto, fileName);
   }
   throw new Error(`Formato de arquivo nao suportado: .${ext}. Use .csv, .xlsx ou .xls.`);
 }
@@ -98,10 +107,8 @@ function parseCsvBuffer(buffer: Buffer, fileName: string): ParsedFile {
     throw new Error("Arquivo vazio ou sem dados.");
   }
 
-  const headers = cabecalho.celulas;
-  const rows = dados.map((linha) => ({ ...linha, celulas: linha.celulas.map((texto) => ({ texto })) }));
-
-  return { headers, rows, totalRows: rows.length, fileName };
+  const headers = cabecalho.celulas.map((c) => c.texto);
+  return { headers, rows: dados, totalRows: dados.length, fileName };
 }
 
 /**
@@ -142,8 +149,11 @@ export function linhasDaPrevia(rows: LinhaArquivo[], mapping: ColumnMapping): st
   );
 }
 
-function parseExcelBuffer(buffer: Buffer, fileName: string): ParsedFile {
-  const workbook = XLSX.read(buffer, { type: "buffer", cellNF: true, sheetStubs: true });
+function parseExcelBuffer(conteudo: Buffer | string, fileName: string): ParsedFile {
+  // raw: as células de uma tabela HTML ficam como texto e seguem a regra de lib/numero.
+  const workbook = XLSX.read(conteudo, {
+    type: typeof conteudo === "string" ? "string" : "buffer", raw: true, cellNF: true, sheetStubs: true,
+  });
   const sheetName = workbook.SheetNames[0];
   if (!sheetName) throw new Error("Arquivo Excel vazio (sem planilhas).");
 
@@ -263,10 +273,10 @@ export function validateMapping(mapping: ColumnMapping): MappingValidation {
     warnings.push("Campo 'Categoria' nao mapeado. Sera usada 'Sem categoria'.");
   }
   if (mapping.precoCusto === null) {
-    warnings.push("Campo 'Preco de custo' nao mapeado. Sera usado 0.");
+    warnings.push("Campo 'Preço de custo' não mapeado. Será 0 nos produtos novos.");
   }
   if (mapping.estoqueAtual === null) {
-    warnings.push("Campo 'Estoque atual' nao mapeado. Sera usado 0.");
+    warnings.push("Campo 'Estoque atual' não mapeado. Será 0 nos produtos novos.");
   }
 
   return { valid: errors.length === 0, errors, warnings };
@@ -286,19 +296,29 @@ export type NormalizedImportRow = {
   estoqueMinimo: number;
   estoqueAtualMapped: boolean;
   estoqueMinimoMapped: boolean;
+  custoMapped: boolean;
+  /** Coluna mapeada e célula preenchida: em branco não muda um produto existente. */
+  unidadeInformada: boolean;
+  statusInformado: boolean;
   codigoBarras: string;
   ativo: boolean;
 };
 
-function parseStatus(raw: string): boolean {
-  const v = raw.trim().toLowerCase();
-  if (["inativo", "não", "nao", "false", "0", "n", "no"].includes(v)) return false;
-  return true; // default ativo
+const ATIVO = ["ativo", "ativa", "a", "sim", "s", "yes", "y", "true", "verdadeiro", "1"];
+const INATIVO = ["inativo", "inativa", "i", "nao", "n", "no", "false", "falso", "0", "desativado", "desativada"];
+
+/** Vazio vale ativo; texto desconhecido é null, e a linha é recusada. */
+function parseStatus(raw: string): boolean | null {
+  const v = normalizeForMatch(raw);
+  if (!v || ATIVO.includes(v)) return true;
+  return INATIVO.includes(v) ? false : null;
 }
 
 export function normalizeRows(
   rows: LinhaArquivo[],
-  mapping: ColumnMapping
+  mapping: ColumnMapping,
+  /** Colunas do cabeçalho. */
+  colunas: number,
 ): { normalized: NormalizedImportRow[]; errors: ImportResultRow[] } {
   const normalized: NormalizedImportRow[] = [];
   const errors: ImportResultRow[] = [];
@@ -312,6 +332,13 @@ export function normalizeRows(
     preco: separadorEm(["precoCusto", "precoVenda"]),
     estoque: separadorEm(CAMPOS_NUMERICOS),
   };
+
+  const mapeadas = (...campos: SystemField[]) => campos.flatMap((f) => mapping[f] ?? []);
+  const partidas = linhasComVirgulaPartida(rows, colunas, {
+    precos: mapeadas("precoCusto", "precoVenda"),
+    estoques: mapeadas("estoqueAtual", "estoqueMinimo"),
+    unidade: mapping.unidadeMedida,
+  });
 
   for (const linha of rows) {
     const line = linha.numero;
@@ -328,7 +355,7 @@ export function normalizeRows(
     // Vazio vale zero, menos no preço de venda. Valor ilegível recusa a linha:
     // gravar zero no lugar apagaria o custo ou o estoque sem ninguém notar.
     const daLinha = new Set([
-      linha.problema,
+      linha.problema ?? partidas.get(linha),
       // A coluna do código de barras não é gravada: um erro nela não afeta o produto.
       ...Object.entries(mapping).map(([campo, coluna]) =>
         campo === "codigoBarras" ? undefined : linha.celulas[coluna ?? -1]?.problema,
@@ -337,7 +364,7 @@ export function normalizeRows(
     const problemas = [...daLinha].filter((problema) => problema !== undefined);
     const ler = (field: SystemField, rotulo: string, leitor: typeof lerPrecoDaCelula, obrigatorio = false) => {
       const celula = celulaDe(linha, field);
-      if (celula.problema || (!obrigatorio && !celula.texto.trim())) return 0;
+      if (celula.problema || (!obrigatorio && !celula.texto.trim() && celula.numero === undefined)) return 0;
       const { valor, erro } = leitor(celula, leitor === lerPrecoDaCelula ? decimal.preco : decimal.estoque);
       if (erro !== null) problemas.push(`${rotulo}: ${erro}`);
       return valor ?? 0;
@@ -346,20 +373,19 @@ export function normalizeRows(
     const precoCustoCentavos = ler("precoCusto", "Preço de custo", lerPrecoDaCelula);
     const estoqueAtual = ler("estoqueAtual", "Estoque atual", lerEstoqueDaCelula);
     const estoqueMinimo = ler("estoqueMinimo", "Estoque mínimo", lerEstoqueDaCelula);
-    if (problemas.length) {
+    const unidadeMedida = normalizeUnidadeMedida(getValue("unidadeMedida"));
+    if (!unidadeMedida) problemas.push(`Unidade "${getValue("unidadeMedida")}" não reconhecida. Use KG, UN, CX ou G`);
+    const ativo = parseStatus(getValue("status"));
+    if (ativo === null) problemas.push(`Status "${getValue("status")}" não reconhecido. Use ativo ou inativo, ou deixe a coluna sem mapear`);
+    if (problemas.length || !unidadeMedida || ativo === null) {
       errors.push({ line, status: "erro", message: `"${nome}" não foi importado. ${problemas.join("; ")}` });
       continue;
     }
 
-    const unRaw = getValue("unidadeMedida") || "UN";
-    const unidadeMedida = normalizeUnidadeMedida(unRaw) ?? "UN";
-
     const codigo = getValue("codigo").slice(0, 64);
     const categoria = getValue("categoria") || "Sem categoria";
-    const estoqueAtualMapped = mapping.estoqueAtual !== null && mapping.estoqueAtual !== undefined;
-    const estoqueMinimoMapped = mapping.estoqueMinimo !== null && mapping.estoqueMinimo !== undefined;
+    const mapeado = (field: SystemField) => mapping[field] !== null && mapping[field] !== undefined;
     const codigoBarras = getValue("codigoBarras").slice(0, 64);
-    const ativo = getValue("status") ? parseStatus(getValue("status")) : true;
 
     normalized.push({
       line,
@@ -371,8 +397,11 @@ export function normalizeRows(
       unidadeMedida,
       estoqueAtual,
       estoqueMinimo,
-      estoqueAtualMapped,
-      estoqueMinimoMapped,
+      estoqueAtualMapped: mapeado("estoqueAtual"),
+      estoqueMinimoMapped: mapeado("estoqueMinimo"),
+      custoMapped: mapeado("precoCusto"),
+      unidadeInformada: getValue("unidadeMedida") !== "",
+      statusInformado: getValue("status") !== "",
       codigoBarras,
       ativo,
     });

@@ -112,7 +112,7 @@ function planilha(linhas: Valor[][], bookType: "xlsx" | "xls") {
 }
 function importar(conteudo: Buffer | string, nome: string) {
   const arquivo = parseFileBuffer(Buffer.from(conteudo), nome);
-  return { arquivo, ...normalizeRows(arquivo.rows, autoDetectMapping(arquivo.headers)) };
+  return { arquivo, ...normalizeRows(arquivo.rows, autoDetectMapping(arquivo.headers), arquivo.headers.length) };
 }
 const CABECALHO = ["Codigo", "Nome", "Custo", "Venda", "Estoque", "EAN"];
 
@@ -230,6 +230,85 @@ test("CSV: vírgula decimal sem aspas desloca as colunas e recusa a linha", () =
   const rapida = parseProdutosCsv(texto);
   assert.deepEqual(rapida.rows.map((r) => [r.line, r.codigo]), [[3, "2"]]);
   assert.match(rapida.logs.at(-1)?.message ?? "", /mais colunas que no cabeçalho/);
+});
+
+test("CSV: vírgula partida é recusada mesmo quando a linha não passa do cabeçalho", () => {
+  const recusadas = (linhas: string[]) => {
+    const { normalized, errors } = importar(linhas.join("\n"), "partida.csv");
+    return [errors.map((e) => e.line), normalized.map((r) => [r.precoVendaCentavos, r.estoqueAtual])];
+  };
+  const NCE = "Codigo,Nome,Venda,Estoque,Obs";
+  // Cinco colunas no cabeçalho e cinco na linha: 28,90 seria venda de 28 e estoque de 90.
+  assert.deepEqual(recusadas([NCE, "1,Queijo,28,90,10", "2,Pão,0,75,30"]), [[2, 3], []]);
+  // A coluna do fim vazia, ou nem escrita, também não denuncia pela contagem.
+  assert.deepEqual(recusadas(["Codigo,Nome,Venda,Estoque", "1,Queijo,28,90", "2,Pão,5,50"]), [[2, 3], []]);
+  // Uma linha inteira no meio do arquivo não serve de prova se outra passou do cabeçalho.
+  assert.deepEqual(recusadas(["Codigo,Nome,Venda,Estoque", "1,Queijo,28,90", "2,Pão,5,50,10", "3,Leite,4,"]), [[2, 3], [[400, 0]]]);
+  // Com prova de que a vírgula só separa colunas, preço inteiro vale: ponto, aspas ou unidade no lugar.
+  assert.deepEqual(recusadas([NCE, "1,Queijo,28,90,", "2,Pão,0.75,30,"]), [[], [[2_800, 90], [75, 30]]]);
+  assert.deepEqual(recusadas([NCE, "1,Queijo,28,90,", '2,Pão,"0,75",30,']), [[], [[2_800, 90], [75, 30]]]);
+  assert.deepEqual(recusadas(["Codigo,Nome,Custo,Venda,Un,Estoque", "1,Queijo,20,28,KG,90"]), [[], [[2_800, 90]]]);
+  // Um programa que sempre escreve todas as colunas: 100 não pode ser centavo de nada.
+  assert.deepEqual(recusadas([NCE, "1,Queijo,28,90,", "2,Pão,1,100,"]), [[], [[2_800, 90], [100, 100]]]);
+  // Entre aspas, ou com ponto e vírgula, o preço chega inteiro.
+  assert.deepEqual(recusadas([NCE, '1,Queijo,"28,90",10,']), [[], [[2_890, 10]]]);
+  assert.deepEqual(recusadas([NCE.replaceAll(",", ";"), "1;Queijo;28,90;;", "2;Pão;28;90;"]), [[], [[2_890, 0], [2_800, 90]]]);
+
+  const rapida = parseProdutosCsv("Codigo,Nome,Categoria,Custo,Preço de venda,Unidade\n1,Queijo,Frios,18,90,28\n2,Pão,Padaria,1,2,UN\n");
+  assert.deepEqual(rapida.rows.map((r) => [r.codigo, r.precoVendaCentavos]), [["2", 200]]);
+  assert.match(rapida.logs.find((l) => l.line === 2)?.message ?? "", /Linha recusada: "1".*unidade "28" não reconhecida/);
+});
+
+test("CSV: separador do cabeçalho ignora vírgula entre aspas e aceita tabulação", () => {
+  const aspas = importar('Codigo;Nome;"Preço de venda (R$, à vista, balcão)"\n1;Queijo;28,90\n', "aspas.csv");
+  assert.equal(aspas.arquivo.headers.length, 3);
+  const tab = importar("Codigo\tNome\tVenda\n1\tQueijo\t28,90\n", "tab.csv");
+  assert.deepEqual([tab.errors, tab.normalized[0].precoVendaCentavos], [[], 2_890]);
+});
+
+test("arquivo .xls que por dentro é texto, HTML ou XML mantém centavos e zeros à esquerda", () => {
+  const linhas = [["Codigo", "Nome", "Custo", "Venda"], ["001", "Queijo", "18,90", "28,90"], ["002", "Geladeira", "999,00", "1.234,56"]];
+  const texto = linhas.map((l) => l.join("\t")).join("\r\n");
+  const html = `<html><body><table>${linhas.map((l) => `<tr>${l.map((c) => `<td>${c}</td>`).join("")}</tr>`).join("")}</table></body></html>`;
+  const xml = `<?xml version="1.0"?><?mso-application progid="Excel.Sheet"?><Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet"><Worksheet ss:Name="P"><Table>${linhas
+    .map((l) => `<Row>${l.map((c) => `<Cell><Data ss:Type="String">${c}</Data></Cell>`).join("")}</Row>`)
+    .join("")}</Table></Worksheet></Workbook>`;
+  const casos: [string, Buffer][] = [
+    ["tabulação", Buffer.from(texto)],
+    ["Windows-1252", Buffer.from(texto.replace("Queijo", "Pão"), "latin1")],
+    ["Texto Unicode do Excel", Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(texto, "utf16le")])],
+    ["ponto e vírgula", Buffer.from(texto.replaceAll("\t", ";"))],
+    ["HTML", Buffer.from(html)],
+    ["XML 2003", Buffer.from(xml)],
+  ];
+  for (const [nome, bytes] of casos) {
+    // Antes: 28,90 virava R$ 2.890,00 e 1.234,56 virava R$ 1,23.
+    const { normalized, errors } = importar(bytes, "relatorio.xls");
+    assert.deepEqual(
+      [errors, normalized.map((r) => [r.codigo, r.precoCustoCentavos, r.precoVendaCentavos])],
+      [[], [["001", 1_890, 2_890], ["002", 99_900, 123_456]]],
+      nome,
+    );
+  }
+  // Planilha antiga em texto (SYLK) continua lida como planilha; um CSV que começa com ID;P, como CSV.
+  const livro = XLSX.read(planilha([["ID", "Produto", "Venda"], ["001", "Queijo", 28.9]], "xlsx"), { type: "buffer" });
+  const sylk = importar(Buffer.from(XLSX.write(livro, { type: "string", bookType: "sylk" }) as string), "antigo.xls");
+  assert.deepEqual([sylk.errors, sylk.normalized.map((r) => [r.nome, r.precoVendaCentavos])], [[], [["Queijo", 2_890]]]);
+  const escape = 'ID;PWXL;N;E\nC;Y1;X1;K"Produto"\nC;Y1;X2;K"Venda"\nC;Y2;X1;K"P\u001bNDao"\nC;Y2;X2;K28.9\nE\n';
+  assert.deepEqual(importar(Buffer.from(escape, "latin1"), "acento.xls").normalized.map((r) => [r.nome, r.precoVendaCentavos]), [["Pão", 2_890]]);
+  const id = importar("ID;Produto;Venda\n001;Queijo;28,90\n", "id.xls");
+  assert.deepEqual([id.errors, id.normalized.map((r) => [r.codigo, r.precoVendaCentavos])], [[], [["001", 2_890]]]);
+  // A regra da vírgula partida vale para o texto em .xls.
+  assert.equal(importar("Codigo,Nome,Venda,Estoque,Obs\n1,Queijo,28,90,10\n", "virgula.xls").normalized.length, 0);
+});
+
+test("unidade ou status desconhecido recusa a linha; vazio e apelidos comuns valem", () => {
+  const { normalized, errors } = importar(
+    "Codigo;Nome;Venda;Unidade;Status\n1;A;1,00;UND;Ativo\n2;B;1,00;Kgs.;Inativo\n3;C;1,00;;\n4;D;1,00;LT;Ativo\n5;E;1,00;UN;Suspenso\n6;F;1,00;Peças;Ativo\n7;G;1,00;Caixas;Ativo\n",
+    "unidades.csv",
+  );
+  assert.deepEqual(normalized.map((r) => [r.codigo, r.unidadeMedida, r.ativo]), [["1", "UN", true], ["2", "KG", false], ["3", "UN", true], ["6", "UN", true], ["7", "CX", true]]);
+  assert.deepEqual(errors.map((e) => e.line), [5, 6]);
 });
 
 test("fórmula gravada sem resultado recusa a linha em vez de valer zero", () => {

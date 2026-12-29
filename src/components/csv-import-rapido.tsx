@@ -33,7 +33,7 @@ export function CsvImportRapido() {
     onSuccess: async (data) => {
       setLastResult(data);
       toast.push(
-        "success",
+        data.errors > 0 ? "error" : "success",
         `CSV: ${data.imported} importado(s), ${data.skipped} ignorado(s), ${data.errors} erro(s).`,
       );
       await Promise.all([

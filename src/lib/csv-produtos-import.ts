@@ -1,5 +1,5 @@
 import { parse } from "csv-parse/sync";
-import { lerPrecoDaCelula, separadorDasCelulas } from "@/lib/dinheiro";
+import { lerPrecoDaCelula, separadorDasCelulas, type Celula } from "@/lib/dinheiro";
 import type { UnidadeMedida } from "@/lib/validators";
 import { UNIDADES } from "@/lib/validators";
 
@@ -69,13 +69,18 @@ function resolveField(record: Record<string, string>, field: keyof ParsedRowKeys
 }
 
 /** O Excel em português salva CSV com ponto e vírgula; o cabeçalho mostra qual foi usado. */
-export function delimitadorCsv(texto: string): "," | ";" {
-  const cabecalho = texto.split(/\r?\n/).find((linha) => linha.trim()) ?? "";
-  return cabecalho.split(";").length > cabecalho.split(",").length ? ";" : ",";
+export function delimitadorCsv(texto: string): "," | ";" | "\t" {
+  // Fora das aspas: "Preço (R$, à vista)" é o nome de uma coluna só.
+  const cabecalho = (texto.split(/\r?\n/).find((linha) => linha.trim()) ?? "").replace(/"[^"]*"/g, "");
+  const colunas = (separador: string) => cabecalho.split(separador).length;
+  if (colunas("\t") > Math.max(colunas(";"), colunas(","))) return "\t";
+  return colunas(";") > colunas(",") ? ";" : ",";
 }
 
 /** O Excel em português salva CSV em Windows-1252; lido como UTF-8, "Pão" viraria "P\uFFFDo". */
 export function textoDoCsv(bytes: Uint8Array): string {
+  // "Texto Unicode" do Excel.
+  if (bytes[0] === 0xff && bytes[1] === 0xfe) return new TextDecoder("utf-16le").decode(bytes);
   try {
     return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
   } catch {
@@ -83,7 +88,7 @@ export function textoDoCsv(bytes: Uint8Array): string {
   }
 }
 
-export type LinhaCsv = { numero: number; celulas: string[]; problema?: string };
+export type LinhaCsv = { numero: number; celulas: Celula[]; problema?: string };
 
 /** Vírgula decimal sem aspas parte o preço em duas colunas: 28,90 seria lido como 28. */
 const COLUNAS_A_MAIS = "há mais colunas que no cabeçalho. Valores com vírgula precisam de aspas";
@@ -102,7 +107,8 @@ export function lerCsv(texto: string): LinhaCsv[] {
     relax_column_count: true,
     bom: true,
     info: true,
-  }) as unknown as { record: string[]; info: { lines: number } }[];
+    cast: (texto, { quoting }) => ({ texto, solta: delimiter === "," && !quoting }),
+  }) as unknown as { record: Celula[]; info: { lines: number } }[];
   const colunas = linhas[0]?.record.length ?? 0;
   return linhas.map(({ record, info }) => ({
     numero: info.lines,
@@ -111,29 +117,85 @@ export function lerCsv(texto: string): LinhaCsv[] {
   }));
 }
 
+/** Colunas do arquivo onde a vírgula decimal pode ter partido um número. */
+export type ColunasDeValor = { precos: number[]; estoques?: number[]; unidade?: number | null };
+
+const INTEIRO = /^(R\$\s*)?-?(\d+|\d{1,3}(\.\d{3})+)$/i;
+const CENTAVOS = /^\d{1,2}$/;
+const VIRGULA_PARTIDA =
+  "o arquivo é separado por vírgulas e não mostra se elas também são decimais. Salve com ponto e vírgula, use aspas ou ponto decimal (28.00)";
+
+/**
+ * Sem aspas, "28,90" ocupa duas células, "28" e "90", e a contagem só denuncia se
+ * nenhuma coluna do fim faltar. Uma linha assim só vale com prova de que a vírgula
+ * apenas separa colunas:
+ * - na própria linha, a unidade (UN, KG) está na coluna dela, à direita do valor; ou
+ * - no arquivo, algum preço usa ponto decimal (28.00) ou tem a vírgula entre aspas; ou
+ * - toda linha tem exatamente as colunas do cabeçalho, e ao menos uma não pode ter
+ *   sido partida: o programa que gerou o arquivo não omite colunas.
+ * Uma linha partida com colunas a mais desmente o arquivo. Devolve as linhas a recusar.
+ */
+export function linhasComVirgulaPartida<L extends { celulas: Celula[] }>(
+  linhas: L[],
+  colunas: number,
+  { precos, estoques = [], unidade }: ColunasDeValor,
+): Map<L, string> {
+  const valores = [...precos, ...estoques];
+  const partida = ({ celulas }: L) => {
+    const un = celulas[unidade ?? -1]?.texto;
+    const unidadeNoLugar = un && normalizeUnidadeMedida(un) ? (unidade ?? -1) : -1;
+    return valores.some((c) => {
+      const [inteiro, resto] = [celulas[c], celulas[c + 1]];
+      if (!inteiro?.solta || !resto?.solta || unidadeNoLugar > c) return false;
+      return INTEIRO.test(inteiro.texto) && CENTAVOS.test(resto.texto);
+    });
+  };
+  const suspeitas = linhas.filter(partida);
+  const prova =
+    !suspeitas.some((linha) => linha.celulas.length > colunas) &&
+    (linhas.some(({ celulas }) => precos.some((c) => celulas[c] && separadorDasCelulas([celulas[c]]) === ".")) ||
+      linhas.some(({ celulas }) => valores.some((c) => celulas[c]?.solta === false && celulas[c].texto.includes(","))) ||
+      (suspeitas.length < linhas.length && linhas.every(({ celulas }) => celulas.length === colunas)));
+  return new Map(prova ? [] : suspeitas.map((linha) => [linha, VIRGULA_PARTIDA]));
+}
+
 export function normalizeUnidadeMedida(raw: string): UnidadeMedida | null {
   const u = String(raw ?? "")
     .trim()
     .toUpperCase()
     .normalize("NFD")
-    .replace(/\p{M}/gu, "");
+    .replace(/\p{M}/gu, "")
+    .replace(/\.$/, "");
   if (!u) return "UN";
   const map: Record<string, UnidadeMedida> = {
     UN: "UN",
+    UND: "UN",
+    UNDS: "UN",
+    UNI: "UN",
     UNID: "UN",
     UNIDADE: "UN",
+    UNIDADES: "UN",
     PC: "UN",
-    PÇ: "UN",
+    PCS: "UN",
     PECA: "UN",
-    PEÇA: "UN",
+    PECAS: "UN",
     KG: "KG",
+    KGS: "KG",
     KILO: "KG",
+    KILOS: "KG",
     QUILO: "KG",
+    QUILOS: "KG",
+    QUILOGRAMA: "KG",
+    QUILOGRAMAS: "KG",
     G: "G",
     GR: "G",
+    GRS: "G",
     GRAMA: "G",
+    GRAMAS: "G",
     CX: "CX",
+    CXS: "CX",
     CAIXA: "CX",
+    CAIXAS: "CX",
   };
   const hit = map[u] ?? (UNIDADES.includes(u as UnidadeMedida) ? (u as UnidadeMedida) : null);
   return hit ?? null;
@@ -165,11 +227,17 @@ export function parseProdutosCsv(text: string): {
   let linhas: { line: number; record: Record<string, string>; problema?: string }[] = [];
   try {
     const [primeira, ...dados] = lerCsv(stripped);
-    cabecalho = primeira?.celulas ?? [];
-    linhas = dados.map(({ numero, celulas, problema }) => ({
-      line: numero,
-      record: Object.fromEntries(cabecalho.map((coluna, i) => [coluna, celulas[i] ?? ""])),
-      problema,
+    cabecalho = primeira?.celulas.map((c) => c.texto) ?? [];
+    const colunasDe = (...campos: (keyof ParsedRowKeys)[]) =>
+      cabecalho.flatMap((coluna, i) => (campos.includes(HEADER_ALIASES[normalizeHeaderKey(coluna)]) ? [i] : []));
+    const partidas = linhasComVirgulaPartida(dados, cabecalho.length, {
+      precos: colunasDe("custo", "precoVenda"),
+      unidade: colunasDe("unidade")[0],
+    });
+    linhas = dados.map((linha) => ({
+      line: linha.numero,
+      record: Object.fromEntries(cabecalho.map((coluna, i) => [coluna, linha.celulas[i]?.texto ?? ""])),
+      problema: linha.problema ?? partidas.get(linha),
     }));
   } catch (e) {
     logs.push({
@@ -213,7 +281,7 @@ export function parseProdutosCsv(text: string): {
     const codigo = resolveField(record, "codigo");
     const nome = resolveField(record, "nome");
     if (!codigo || !nome) {
-      logs.push({ level: "warn", line, message: "Linha ignorada: código ou nome ausente." });
+      logs.push({ level: "error", line, message: "Linha recusada: código ou nome ausente." });
       continue;
     }
     if (codigo.length > 64) {
@@ -221,7 +289,7 @@ export function parseProdutosCsv(text: string): {
     }
     const codigoFinal = codigo.slice(0, 64);
     if (problema) {
-      logs.push({ level: "warn", line, message: `Linha ignorada: "${codigoFinal}", ${problema}.` });
+      logs.push({ level: "error", line, message: `Linha recusada: "${codigoFinal}", ${problema}.` });
       continue;
     }
 
@@ -230,9 +298,9 @@ export function parseProdutosCsv(text: string): {
     if (custo.valor === null || venda.valor === null) {
       const campos = [custo.erro && `custo: ${custo.erro}`, venda.erro && `preço de venda: ${venda.erro}`];
       logs.push({
-        level: "warn",
+        level: "error",
         line,
-        message: `Linha ignorada: "${codigoFinal}", ${campos.filter(Boolean).join("; ")}`,
+        message: `Linha recusada: "${codigoFinal}", ${campos.filter(Boolean).join("; ")}`,
       });
       continue;
     }
@@ -241,9 +309,9 @@ export function parseProdutosCsv(text: string): {
     const unidadeMedida = normalizeUnidadeMedida(unRaw);
     if (!unidadeMedida) {
       logs.push({
-        level: "warn",
+        level: "error",
         line,
-        message: `Unidade "${unRaw}" não reconhecida para "${codigoFinal}". Use KG, UN, CX ou G. Linha ignorada.`,
+        message: `Linha recusada: "${codigoFinal}", unidade "${unRaw}" não reconhecida. Use KG, UN, CX ou G.`,
       });
       continue;
     }

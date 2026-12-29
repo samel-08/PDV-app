@@ -569,7 +569,7 @@ test("API: importação flexível atualiza apenas o catálogo da empresa autenti
       status: null,
     };
     const file =
-      "codigo,nome,custo,venda,estoque\n001,Produto A atualizado,1,4,40\n";
+      "codigo,nome,custo,venda,estoque\n001,Produto A atualizado,1.00,4.00,40\n";
     const response = await a.request.post(
       "/api/produtos/importar-flexivel/executar",
       {

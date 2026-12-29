@@ -1,5 +1,6 @@
 import { tenantRoute, MANAGERS } from "@/lib/tenant-route";
 import { NextResponse } from "next/server";
+import { bancoOcupado } from "@/lib/transacao";
 import {
   parseFileBuffer,
   normalizeRows,
@@ -70,7 +71,7 @@ export async function POST(req: Request) {
       const arrayBuffer = await file.arrayBuffer();
       const buffer = Buffer.from(arrayBuffer);
       const parsed = parseFileBuffer(buffer, file.name);
-      const { normalized, errors } = normalizeRows(parsed.rows, mapping);
+      const { normalized, errors } = normalizeRows(parsed.rows, mapping, parsed.headers.length);
 
       const result = await importarProdutosFlexivel(normalized, importMode);
 
@@ -81,6 +82,7 @@ export async function POST(req: Request) {
 
       return NextResponse.json(result);
     } catch (e) {
+      if (bancoOcupado(e)) throw e; // tenantRoute responde 409, "tente novamente"
       const msg = e instanceof Error ? e.message : "Erro na importacao.";
       return NextResponse.json({ error: msg }, { status: 500 });
     }
