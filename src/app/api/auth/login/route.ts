@@ -11,6 +11,7 @@ import {
 } from "@/lib/auth-session";
 import { assertOrigin } from "@/lib/tenant-route";
 import { ipCliente } from "@/lib/ip-cliente";
+import { vinculosDoLogin } from "@/lib/plataforma/funcionarios";
 import { LIMITES, registrarTentativa } from "@/lib/plataforma/limites";
 import { AccessError, CARGOS, type Cargo } from "@/lib/tenant-context";
 
@@ -42,14 +43,11 @@ export async function POST(req: Request) {
       );
     const user = await coreDb.usuario.findUnique({
       where: { email },
-      include: {
-        empresas: {
-          where: { ativo: true, empresa: { status: "ATIVA" } },
-          include: { empresa: true },
-          take: 2,
-        },
-      },
+      include: { empresas: { include: { empresa: true } } },
     });
+    const acessos = vinculosDoLogin(email, user?.empresas ?? []).filter(
+      (v) => v.ativo && v.empresa.status === "ATIVA",
+    );
     const correct = await verifyPassword(
       body.senha,
       user?.senhaHash ?? (await dummyHash),
@@ -58,15 +56,15 @@ export async function POST(req: Request) {
       !correct ||
       !user ||
       user.status !== "ATIVO" ||
-      user.empresas.length === 0 ||
-      !CARGOS.includes(user.empresas[0].cargo as Cargo)
+      acessos.length === 0 ||
+      !CARGOS.includes(acessos[0].cargo as Cargo)
     ) {
       return NextResponse.json(
         { error: "Usuário ou senha inválidos, ou acesso indisponível." },
         { status: 401, headers: { "Cache-Control": "no-store" } },
       );
     }
-    if (user.empresas.length !== 1)
+    if (acessos.length !== 1)
       return NextResponse.json(
         {
           error:
@@ -74,7 +72,7 @@ export async function POST(req: Request) {
         },
         { status: 409 },
       );
-    const company = user.empresas[0];
+    const company = acessos[0];
     const sessaoId = randomUUID();
     const token = await createSessionJwt({
       usuarioId: user.id,

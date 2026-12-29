@@ -14,16 +14,22 @@
  *   depois da trava: dois administradores rebaixando um ao outro ao mesmo tempo
  *   não deixam a empresa sem administrador;
  * - mudar o cargo ou bloquear encerra as sessões do funcionário na empresa;
- * - contas gerenciadas pela plataforma (entre elas, as que acessam mais de uma
- *   empresa) não mudam nome nem senha por aqui, e a resposta não diz o motivo;
  * - o login criado aqui recebe o código da empresa ("maria.k3x9fa"): escolher um
  *   login nunca revela se ele existe em outra loja;
+ * - toda resposta é calculada SÓ com dados desta empresa. Nenhuma consulta conta
+ *   ou lê vínculos de outras: uma conta que também acessa outra loja se comporta
+ *   exatamente como uma que não acessa;
+ * - por isso a regra de nome e senha segue quem criou o login. Login com o código
+ *   desta loja é mantido por ela. Os demais (e-mails, criados pela plataforma)
+ *   são pessoais: o nome não muda aqui, e o link de senha vai só para o e-mail da
+ *   pessoa, nunca para a tela do administrador, que assim não assume uma conta
+ *   que pode abrir outra loja;
  * - cada alteração grava auditoria na mesma transação.
  */
 import { createHash, randomBytes } from "node:crypto";
 import type { Prisma } from "@prisma/client";
 import { coreDb } from "@/lib/db-core";
-import { enviarEmail, pareceEmail } from "@/lib/email";
+import { enviarEmail, pareceEmail, provedorEmail } from "@/lib/email";
 import { hashPassword, verifyPassword } from "@/lib/password";
 import { registrarAuditoria, type Ator } from "@/lib/plataforma/auditoria";
 import { LIMITES, registrarTentativa } from "@/lib/plataforma/limites";
@@ -53,20 +59,22 @@ export type Funcionario = {
   /** Convite ou link de senha ainda não usado (pode já ter expirado). */
   linkPendente: { finalidade: FinalidadeToken; expiraEm: Date; expirado: boolean } | null;
   sessoesAtivas: number;
-  /** Nome e senha só mudam pela plataforma. */
+  /** Login não criado por esta loja: nome fixo e link de senha só por e-mail. */
   gerenciadoPelaPlataforma: boolean;
   voce: boolean;
   criadoEm: Date;
 };
 
 export type LinkEntregue = {
-  /** Caminho com o token; a tela monta o endereço com a própria origem. */
-  caminho: string;
+  /** Caminho com o token; a tela monta o endereço. null quando foi só por e-mail. */
+  caminho: string | null;
   finalidade: FinalidadeToken;
   expiraEm: Date;
   emailEnviado: boolean;
 };
 
+/** Tamanhos de código em uso; os maiores só entram em caso de coincidência. */
+const TAMANHOS_CODIGO = [6, 12, 24];
 const USUARIO = /^[a-z0-9][a-z0-9._-]{2,59}$/;
 const ORDEM_CARGO: Record<Cargo, number> = { ADMINISTRADOR: 0, GERENTE: 1, CAIXA: 2 };
 
@@ -75,6 +83,20 @@ export function codigoDeLogin(empresaId: string, tamanho = 6) {
   const alfabeto = "abcdefghjkmnpqrstuvwxyz23456789";
   const bytes = createHash("sha256").update(`pdv-login:${empresaId}`).digest();
   return Array.from(bytes.subarray(0, tamanho), (b) => alfabeto[b % alfabeto.length]).join("");
+}
+
+/** O login foi criado por esta loja? Depende só do texto do login e do id da loja. */
+export function loginDaLoja(login: string, empresaId: string) {
+  return TAMANHOS_CODIGO.some((tamanho) => login.endsWith(`.${codigoDeLogin(empresaId, tamanho)}`));
+}
+
+/**
+ * Vínculos que um login pode abrir. O login criado por uma loja só abre aquela
+ * loja: quem o administra (nome, senha) não ganha acesso a nenhuma outra.
+ */
+export function vinculosDoLogin<T extends { empresaId: string }>(login: string, vinculos: T[]): T[] {
+  const daLoja = vinculos.filter((v) => loginDaLoja(login, v.empresaId));
+  return daLoja.length ? daLoja : vinculos;
 }
 
 function normalizarUsuario(login: string, empresaId: string) {
@@ -101,7 +123,7 @@ function normalizarUsuario(login: string, empresaId: string) {
  * longo sem avisar.
  */
 async function escolherLogin(tx: Prisma.TransactionClient, empresaId: string, usuario: string) {
-  for (const tamanho of [6, 12, 24]) {
+  for (const tamanho of TAMANHOS_CODIGO) {
     const login = `${usuario}.${codigoDeLogin(empresaId, tamanho)}`;
     const existente = await tx.usuario.findUnique({
       where: { email: login },
@@ -158,28 +180,35 @@ async function confirmarAdministrador(tx: Prisma.TransactionClient, ctx: Context
 
 async function carregarAlvo(tx: Prisma.TransactionClient, empresaId: string, vinculoId: string) {
   const alvo = await tx.usuarioEmpresa.findFirst({
-    where: { id: vinculoId, empresaId },
+    // O mesmo filtro da lista: o que não aparece nela responde 404 aqui.
+    where: { id: vinculoId, empresaId, usuario: { roleGlobal: null } },
     select: {
       id: true,
       cargo: true,
       ativo: true,
       usuarioId: true,
-      usuario: {
-        select: {
-          nome: true,
-          email: true,
-          status: true,
-          roleGlobal: true,
-          _count: { select: { empresas: true } },
-        },
-      },
+      usuario: { select: { nome: true, email: true, status: true } },
     },
   });
   if (!alvo) throw new AccessError("Funcionário não encontrado.", 404);
-  if (alvo.usuario.roleGlobal)
-    throw new AccessError("Esta conta é gerenciada pela plataforma.", 403);
-  return alvo;
+  return { ...alvo, daLoja: loginDaLoja(alvo.usuario.email, empresaId) };
 }
+
+/** Quem tem acesso ativo a esta empresa. */
+async function equipeAtiva(db: Pick<Prisma.TransactionClient, "usuarioEmpresa">, empresaId: string) {
+  const vinculos = await db.usuarioEmpresa.findMany({
+    where: { empresaId, ativo: true },
+    select: { usuarioId: true },
+  });
+  return vinculos.map((v) => v.usuarioId);
+}
+
+/**
+ * Links de senha que esta loja pode conhecer. Num login pessoal, só os gerados
+ * por alguém da equipe: um link pedido em outra loja não aparece nem é alterado.
+ */
+const linksVisiveis = (daLoja: boolean, equipe: string[]) =>
+  daLoja ? {} : { criadoPor: { in: equipe } };
 
 /** Defesa em profundidade: além de quem age, existe outro administrador ativo? */
 async function garantirOutroAdministrador(
@@ -225,6 +254,7 @@ async function encerrarSessoesDe(
 }
 
 async function listar(ctx: ContextoFuncionarios, vinculoId?: string, agora = new Date()) {
+  const equipe = await equipeAtiva(coreDb, ctx.empresaId);
   const vinculos = await coreDb.usuarioEmpresa.findMany({
     where: { empresaId: ctx.empresaId, usuario: { roleGlobal: null }, ...(vinculoId ? { id: vinculoId } : {}) },
     select: {
@@ -238,12 +268,11 @@ async function listar(ctx: ContextoFuncionarios, vinculoId?: string, agora = new
           nome: true,
           email: true,
           status: true,
-          _count: { select: { empresas: true } },
           tokensSenha: {
             where: { usadoEm: null },
             orderBy: { criadoEm: "desc" },
             take: 1,
-            select: { finalidade: true, expiraEm: true },
+            select: { finalidade: true, expiraEm: true, criadoPor: true },
           },
         },
       },
@@ -261,7 +290,8 @@ async function listar(ctx: ContextoFuncionarios, vinculoId?: string, agora = new
   });
   const porUsuario = new Map(sessoes.map((s) => [s.usuarioId, s._count._all]));
   const lista: Funcionario[] = vinculos.map((v) => {
-    const token = v.usuario.tokensSenha[0];
+    const daLoja = loginDaLoja(v.usuario.email, ctx.empresaId);
+    const token = v.usuario.tokensSenha.find((t) => daLoja || equipe.includes(t.criadoPor ?? ""));
     return {
       id: v.id,
       nome: v.usuario.nome,
@@ -278,7 +308,7 @@ async function listar(ctx: ContextoFuncionarios, vinculoId?: string, agora = new
           }
         : null,
       sessoesAtivas: porUsuario.get(v.usuarioId) ?? 0,
-      gerenciadoPelaPlataforma: v.usuario._count.empresas > 1,
+      gerenciadoPelaPlataforma: !daLoja,
       voce: v.usuarioId === ctx.usuarioId,
       criadoEm: v.createdAt,
     };
@@ -303,8 +333,7 @@ async function obter(ctx: ContextoFuncionarios, vinculoId: string) {
 
 async function entregarLink(
   base: string | null,
-  login: string,
-  nome: string,
+  { login, nome, daLoja }: { login: string; nome: string; daLoja: boolean },
   emitido: { token: string; expiraEm: Date },
   finalidade: FinalidadeToken,
 ): Promise<LinkEntregue> {
@@ -331,7 +360,9 @@ async function entregarLink(
       ].join("\n"),
     });
   }
-  return { caminho, finalidade, expiraEm: emitido.expiraEm, emailEnviado };
+  if (!daLoja && !emailEnviado)
+    throw new AccessError("Não foi possível enviar o e-mail agora. Tente novamente.", 503);
+  return { caminho: daLoja ? caminho : null, finalidade, expiraEm: emitido.expiraEm, emailEnviado };
 }
 
 export async function criarFuncionario(
@@ -378,7 +409,7 @@ export async function criarFuncionario(
   }
   return {
     funcionario: await obter(ctx, criado.vinculoId),
-    link: await entregarLink(base, criado.login, nome, criado.convite, "CONVITE"),
+    link: await entregarLink(base, { login: criado.login, nome, daLoja: true }, criado.convite, "CONVITE"),
   };
 }
 
@@ -411,7 +442,7 @@ export async function alterarFuncionario(
       depois.cargo = cargoNovo;
     }
     if (nomeNovo !== undefined && nomeNovo !== alvo.usuario.nome) {
-      if (alvo.usuario._count.empresas > 1)
+      if (!alvo.daLoja)
         throw new AccessError(
           "Esta conta é gerenciada pela plataforma. Fale com o suporte para alterar o nome.",
           409,
@@ -449,16 +480,18 @@ export async function bloquearFuncionario(
     if (alvo.cargo === "ADMINISTRADOR") await garantirOutroAdministrador(tx, ctx.empresaId, alvo.id);
     await tx.usuarioEmpresa.update({ where: { id: alvo.id }, data: { ativo: false } });
     const sessoesEncerradas = await encerrarSessoesDe(tx, alvo.usuarioId, ctx.empresaId, agora);
-    // Convite ou link de senha pendente deixa de valer se não houver outro acesso
-    // ativo. O registro fica (expirado) para a tela indicar o convite pendente.
-    const outrosAcessos = await tx.usuarioEmpresa.count({
-      where: { usuarioId: alvo.usuarioId, ativo: true, id: { not: alvo.id } },
+    // Os links pendentes desta loja deixam de valer, tenha a pessoa outro acesso
+    // ou não. O registro fica (expirado) para a tela indicar o convite pendente.
+    const equipe = await equipeAtiva(tx, ctx.empresaId);
+    await tx.tokenRedefinicaoSenha.updateMany({
+      where: {
+        usuarioId: alvo.usuarioId,
+        usadoEm: null,
+        expiraEm: { gt: agora },
+        ...linksVisiveis(alvo.daLoja, equipe),
+      },
+      data: { expiraEm: agora },
     });
-    if (outrosAcessos === 0)
-      await tx.tokenRedefinicaoSenha.updateMany({
-        where: { usuarioId: alvo.usuarioId, usadoEm: null, expiraEm: { gt: agora } },
-        data: { expiraEm: agora },
-      });
     await registrarAuditoria(tx, ator(ctx), {
       acao: "FUNCIONARIO_BLOQUEADO",
       empresaId: ctx.empresaId,
@@ -526,8 +559,9 @@ export async function encerrarSessoesFuncionario(
 }
 
 /**
- * Link de senha gerado pelo administrador para um funcionário que esqueceu a
- * senha ou perdeu o convite. Não vale para contas gerenciadas pela plataforma.
+ * Link de senha para um funcionário que esqueceu a senha ou perdeu o convite. Num
+ * login da loja, volta para o administrador entregar. Nos demais, vai só para o
+ * e-mail da pessoa.
  */
 export async function gerarLinkSenha(
   ctx: ContextoFuncionarios,
@@ -546,15 +580,16 @@ export async function gerarLinkSenha(
       );
     if (!alvo.ativo || alvo.usuario.status !== "ATIVO")
       throw new AccessError("Reative o funcionário antes de gerar um link de senha.", 409);
-    if (alvo.usuario._count.empresas > 1)
+    if (!alvo.daLoja && !(base && provedorEmail() && pareceEmail(alvo.usuario.email)))
       throw new AccessError(
-        "Esta conta é gerenciada pela plataforma. Fale com o suporte para redefinir a senha.",
+        "O link desta conta só pode ir para o e-mail da pessoa, e o envio de e-mails não está disponível. Fale com o suporte ou cadastre um login da loja para o funcionário.",
         409,
         "CONTA_DA_PLATAFORMA",
       );
     // Convite ainda não aceito continua sendo convite (nova validade completa).
+    const equipe = await equipeAtiva(tx, ctx.empresaId);
     const ultimo = await tx.tokenRedefinicaoSenha.findFirst({
-      where: { usuarioId: alvo.usuarioId },
+      where: { usuarioId: alvo.usuarioId, ...linksVisiveis(alvo.daLoja, equipe) },
       orderBy: { criadoEm: "desc" },
       select: { finalidade: true, usadoEm: true },
     });
@@ -573,10 +608,11 @@ export async function gerarLinkSenha(
       entidadeId: alvo.id,
       detalhes: { finalidade, expiraEm: token.expiraEm },
     });
-    return { token, finalidade, login: alvo.usuario.email, nome: alvo.usuario.nome };
+    const conta = { login: alvo.usuario.email, nome: alvo.usuario.nome, daLoja: alvo.daLoja };
+    return { token, finalidade, conta };
   });
   return {
-    link: await entregarLink(base, emitido.login, emitido.nome, emitido.token, emitido.finalidade),
+    link: await entregarLink(base, emitido.conta, emitido.token, emitido.finalidade),
     funcionario: await obter(ctx, vinculoId),
   };
 }

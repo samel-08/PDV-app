@@ -22,7 +22,8 @@ type Funcionario = {
   criadoEm: string;
 };
 type LinkEntregue = {
-  caminho: string;
+  /** null quando o link foi só para o e-mail da pessoa. */
+  caminho: string | null;
   finalidade: "CONVITE" | "REDEFINICAO";
   expiraEm: string;
   emailEnviado: boolean;
@@ -152,7 +153,8 @@ export default function FuncionariosPage() {
       ),
     onSuccess: (r, { alvo, acao }) => {
       setConfirmacao(null);
-      if (acao === "link-senha" && r.link) setLinkGerado({ nome: alvo.nome, login: alvo.login, link: r.link });
+      if (acao === "link-senha" && r.link?.caminho) setLinkGerado({ nome: alvo.nome, login: alvo.login, link: r.link });
+      else if (acao === "link-senha") toast.push("success", `Enviamos o link de senha para ${alvo.login}.`);
       else
         toast.push(
           "success",
@@ -289,7 +291,7 @@ export default function FuncionariosPage() {
                         <LogOut className="h-3.5 w-3.5" aria-hidden /> {f.voce ? "Sair dos outros aparelhos" : "Encerrar sessões"}
                       </button>
                     ) : null}
-                    {!f.voce && f.situacao === "ATIVO" && !f.gerenciadoPelaPlataforma ? (
+                    {!f.voce && f.situacao === "ATIVO" ? (
                       <button type="button" className={botaoLinha} disabled={ocupado} onClick={() => setConfirmacao({ alvo: f, acao: "link-senha" })}>
                         <KeyRound className="h-3.5 w-3.5" aria-hidden /> Link de senha
                       </button>
@@ -418,7 +420,7 @@ export default function FuncionariosPage() {
           confirmacao?.acao === "bloquear"
             ? "Bloquear funcionário"
             : confirmacao?.acao === "link-senha"
-              ? "Gerar link de senha"
+              ? "Link de senha"
               : "Encerrar sessões"
         }
         onClose={() => setConfirmacao(null)}
@@ -429,7 +431,7 @@ export default function FuncionariosPage() {
               {confirmacao.acao === "bloquear"
                 ? `${confirmacao.alvo.nome} perde o acesso a esta empresa agora, e as sessões abertas são encerradas. Você pode reativar depois.`
                 : confirmacao.acao === "link-senha"
-                  ? `Um link de uso único será gerado para ${confirmacao.alvo.nome} definir uma senha nova. Links anteriores deixam de valer. A senha atual continua funcionando até o link ser usado.`
+                  ? `Um link de uso único será ${confirmacao.alvo.gerenciadoPelaPlataforma ? `enviado para ${confirmacao.alvo.login}, para ${confirmacao.alvo.nome}` : `gerado para ${confirmacao.alvo.nome}`} definir uma senha nova. Links anteriores deixam de valer. A senha atual continua funcionando até o link ser usado.`
                   : confirmacao.alvo.voce
                     ? "Suas outras sessões (outros aparelhos ou navegadores) serão encerradas. Esta continua aberta."
                     : `${confirmacao.alvo.nome} precisará entrar de novo em todos os aparelhos.`}
@@ -447,7 +449,9 @@ export default function FuncionariosPage() {
                   : confirmacao.acao === "bloquear"
                     ? "Bloquear acesso"
                     : confirmacao.acao === "link-senha"
-                      ? "Gerar link"
+                      ? confirmacao.alvo.gerenciadoPelaPlataforma
+                        ? "Enviar link"
+                        : "Gerar link"
                       : "Encerrar sessões"}
               </button>
             </div>
