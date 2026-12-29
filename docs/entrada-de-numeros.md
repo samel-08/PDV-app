@@ -5,7 +5,7 @@ fica em `src/lib/numero.ts`; `src/lib/dinheiro.ts` a aplica aos valores em reais
 
 **Princípio:** o texto é lido pelos dígitos, e nenhum separador é descartado para
 fazer o número caber. Se o texto puder ser dois números diferentes, ele é
-recusado com uma mensagem que mostra as duas leituras.
+recusado. Nas quantidades e nas planilhas, a mensagem mostra as duas leituras.
 
 ## Regra dos separadores
 
@@ -34,23 +34,39 @@ Só o caso `1.500` muda conforme o campo:
 - O campo do carrinho guarda o que a pessoa digitou. Enquanto o texto não for uma
   quantidade válida, o total mostra "—" e a venda não fecha. Ao sair do campo,
   `0.500` passa a aparecer como `0,5`.
-- Os botões de mais e menos andam de 0,1 em 0,1.
+- Os botões de mais e menos andam de 0,1 em 0,1. Com quantidade inválida, eles ficam
+  desligados, e somar o mesmo produto é recusado: o erro nunca some sozinho.
 
 ## Planilhas
 
 - **Célula numérica do Excel:** vale o número guardado, não o texto formatado. O
   número é convertido pelos 15 algarismos que o Excel mostra, sem multiplicar em
   ponto flutuante.
-- **Célula de texto e CSV:** vale a regra acima. Se alguma célula de preço, custo
-  ou estoque do arquivo mostra o separador decimal (`12,90`), ele resolve os casos
-  como `1.500`. Se o arquivo mistura os dois formatos, esses casos são recusados.
+- **Célula de texto e CSV:** vale a regra acima. Se alguma célula mostra o separador
+  decimal (`12,90`), ele resolve os casos como `1.500`. Se o arquivo mistura os dois
+  formatos, esses casos são recusados. Preço e custo só aceitam a pista de outros
+  preços: um peso `0.500` não prova nada sobre o preço `1.234`. O estoque aceita a
+  pista de qualquer uma dessas colunas.
 - **Mais de duas casas no preço** (resultado de fórmula): arredonda meio centavo
   para cima. No estoque, arredonda para três casas.
-- **Célula vazia** vale zero no custo e no estoque. No preço de venda, é erro.
+- **Célula vazia** vale zero no custo e no estoque. No preço de venda, é erro. No
+  modo "atualizar", isso também vale para a coluna de custo **sem mapear**: o custo do
+  produto vira zero. Estoque sem mapear mantém o saldo.
+- **Fórmula gravada sem resultado e célula com erro** (`#N/A`) recusam a linha. No
+  primeiro caso, abra e salve o arquivo no Excel.
+- **Traço no lugar de zero** (`-` ou `R$ -`), comum no formato contábil, recusa a
+  linha quando a célula é texto.
 - **Datas, percentuais, negativos e textos** em campos numéricos recusam a linha,
   com o motivo e o número da linha no arquivo. As outras linhas são importadas.
-- **CSV:** aceita vírgula ou ponto e vírgula entre as colunas, conforme o cabeçalho.
-- **Códigos numéricos longos** (código de barras) entram com todos os dígitos.
+- **CSV:** aceita vírgula ou ponto e vírgula entre as colunas, conforme o cabeçalho, em
+  UTF-8 ou Windows-1252 (o padrão do Excel em português). Num CSV separado por
+  vírgulas, a linha com mais colunas que o cabeçalho é recusada: é o que acontece com
+  `28,90` sem aspas. **Limite:** se sobrarem colunas no fim da linha, o deslocamento não é
+  percebido. Prefira ponto e vírgula, ou ponto decimal.
+- **Códigos** entram como aparecem no Excel, com a máscara (`REF0012`). Os muito longos,
+  que o Excel mostra como `7,89E+12`, entram com todos os dígitos,
+  até 15; acima disso, use uma coluna de texto. A coluna "Código de
+  barras" ainda não é gravada: para usar o código de barras, mapeie-o como código.
 
 ## APIs
 

@@ -39,6 +39,9 @@
 - [x] 6.2 Quantidade do carrinho preservada como digitada.
 - [x] 6.3 Conflito de estoque detectado no cadastro e no ajuste.
 - [x] 6.4 Gestão de funcionários sem sinais de outras empresas.
+- [x] 6.5 Links de senha: administrador que perde o acesso, links antigos e tempo de resposta.
+- [x] 6.6 Recuperação emergencial pelo terminal (`docs/recuperacao-de-acesso.md`).
+- [x] 6.7 Importação: máscara do código, fórmula sem resultado e linha do CSV.
 
 ## 7. Etapa seguinte (v7)
 

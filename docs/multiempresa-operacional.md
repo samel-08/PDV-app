@@ -9,7 +9,9 @@ As quatro partes da implementação são:
 3. Escopo obrigatório nas APIs/serviços e permissões por cargo.
 4. Verificação automatizada com empresas A/B, incluindo fluxos no navegador.
 
-Esta versão é uma base funcional em SQLite, com uma loja/caixa aberto por empresa e um vínculo ativo de empresa por usuário. PostgreSQL, hospedagem de produção, autosserviço de cadastro/recuperação de senha, filiais, assinaturas e emissão fiscal não fazem parte desta entrega. Impressão/leitor físicos e desempenho no notebook precisam de validação local.
+> Registro da primeira entrega. PostgreSQL, assinaturas e recuperação de senha vieram depois: veja [assinaturas e plataforma](assinaturas-e-plataforma.md), [PostgreSQL](postgresql-producao.md) e [recuperação de acesso](recuperacao-de-acesso.md).
+
+Aquela versão era uma base funcional em SQLite, com uma loja/caixa aberto por empresa e um vínculo ativo de empresa por usuário. PostgreSQL, hospedagem de produção, autosserviço de cadastro/recuperação de senha, filiais, assinaturas e emissão fiscal não faziam parte daquela entrega. Impressão/leitor físicos e desempenho no notebook precisam de validação local.
 
 ## Caminhos da implementação
 
@@ -66,7 +68,7 @@ Depois do ensaio, confira as contagens, histórico, estoque, caixa, valores e co
 
 Para criar um novo administrador ou funcionário, preencha `EMPRESA_ID`, `ACCOUNT_NAME`, `ACCOUNT_LOGIN`, `ACCOUNT_PASSWORD` e `ACCOUNT_ROLE` e execute `npm run account:create`. Para uma empresa nova, informe também `EMPRESA_NOME` e use administrador.
 
-Para redefinir a senha e reativar um login legado que já pertence à empresa, use explicitamente `ACCOUNT_RESET_EXISTING=true`. O comando atualiza o hash, reativa o vínculo e revoga as sessões anteriores. Volte a opção para `false` depois do uso. Sem essa opção, senhas e vínculos existentes são preservados. Login de outra empresa não é associado automaticamente.
+Para reativar um login legado que já pertence à empresa, use explicitamente `ACCOUNT_RESET_EXISTING=true` e informe o cargo atual em `ACCOUNT_ROLE`. O comando atualiza o hash, reativa a conta e o vínculo, cancela sessões e links pendentes e registra a auditoria. Ele recusa login inexistente e não muda nome nem cargo. Para senha esquecida, use a [recuperação de acesso](recuperacao-de-acesso.md). Volte a opção para `false` depois do uso. Sem essa opção, senhas e vínculos existentes são preservados. Login de outra empresa não é associado automaticamente.
 
 Guarde o ID da empresa retornado pelo provisionamento. Credenciais de ambiente não são comparadas diretamente no login: a conta precisa existir no banco. Não há interface pública de criação de empresas ou usuários nesta etapa.
 
@@ -87,7 +89,7 @@ Os testes comprovam o procedimento em fixtures, não garantem a condição de um
 - O login tem limitação compartilhada por conta no banco, numa janela de 15 minutos; hospedagem pública e proteção de tráfego serão avaliadas na implantação.
 - Escritas exigem `Origin` correto. Ferramentas HTTP de teste precisam enviar esse cabeçalho. `APP_ORIGIN` deve ser a origem pública exata quando existir proxy/domínio.
 - Logout revoga a sessão no servidor, além de expirar o cookie. Reutilizar o cookie antigo é recusado.
-- Login com vários vínculos ativos é recusado até existir uma seleção explícita; não há escolha automática da primeira loja.
+- Login com vários vínculos ativos é recusado até existir uma seleção explícita; não há escolha automática da primeira loja. Um login criado pela loja abre só a loja dele.
 
 ## Cache e abas
 
@@ -112,6 +114,7 @@ As requisições da interface levam `X-PDV-Session`, vinculado à sessão carreg
 ```bash
 npm ci
 npm run test:pagamentos
+npm run test:entradas
 npm run test:tenancy
 npm run test:operational
 npm run lint

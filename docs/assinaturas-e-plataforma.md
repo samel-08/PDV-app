@@ -83,7 +83,7 @@ O comando recusa logins que pertencem a lojas: contas operacionais nunca viram S
 
 - Listar empresas com plano, situação, vencimento e número de usuários.
 - Cadastrar empresa com administrador da loja e licença inicial numa única transação.
-- Criar planos (nome e duração). **O preço não fica no plano**: é informado em cada cobrança.
+- Criar planos com nome, duração e mensalidade em centavos.
 - Atribuir/alterar plano, renovar manualmente (dias livres, padrão do plano), suspender e cancelar (motivo obrigatório) e reativar.
 - Consultar usuários da loja (sem hash de senha), cobranças e os últimos 50 registros de auditoria.
 - Gerar cobrança simulada e confirmar o pagamento simulado.
@@ -213,7 +213,7 @@ de checkout, Pix copia e cola, dias concedidos, chave de idempotência e datas d
 
 Histórico: a versão do schema passou de **2** para **3** (`prisma/operational-migrations/004_admin.sql`, tabela `SessaoAdmin`). Nenhuma tabela operacional mudou.
 
-- `npm run db:init` em banco v2 publicado: backup `VACUUM INTO` em `backups/antes-v3-*.db`, depois a atualização numa transação.
+- `npm run db:init` em banco v2 publicado: backup `VACUUM INTO` em `backups/` (hoje `antes-v6-*.db`), depois a atualização numa transação.
 - Banco v2 com checksum diferente: recusado sem alteração.
 - Demonstração: `npm run demo:setup` atualiza `prisma/demo.db` pelo mesmo caminho.
 - O servidor **não** migra sozinho. Sem a atualização, as lojas funcionam, mas o login do painel falha por falta da tabela.
@@ -233,6 +233,7 @@ npm run test:operational   # inclui atualização v2 a v5 → v6, vendas simult�
 PDV_TEST_POSTGRES_URL=... npm run test:postgres   # mesma integração no PostgreSQL local + transferência
 npm run test:tenancy
 npm run test:pagamentos
+npm run test:entradas
 npm run test:indicadores
 npx tsc --noEmit
 npm run lint
@@ -244,11 +245,11 @@ npm run test:e2e           # inclui plataforma.spec.ts (com verificação em dua
 
 - **Cobrança real:** nenhum provedor integrado; os valores dos planos são definidos no painel.
 - **Configuração global:** aviso e tolerância são ajustados no painel, mas valem para todas as empresas; não há ajuste por cliente.
-- **E-mail sem provedor real:** avisos, convites e redefinição de senha usam a interface `ProvedorEmail`; só existe o simulado (fora de produção). WhatsApp não existe.
+- **E-mail sem provedor real:** avisos e redefinição de senha usam a interface `ProvedorEmail`; só existe o simulado (fora de produção). WhatsApp não existe.
 - **E-mail pode repetir em caso de queda:** se o processo cair entre o envio e a gravação, a mensagem sai de novo, a menos que o provedor use a chave de idempotência.
 - **Sem cobrança automática:** a rotina agendada gera avisos, mas nada gera cobranças sozinho.
-- **Gestão do painel:** não há tela para bloquear empresa (`Empresa.status`), gerenciar outros super admins ou desativar planos. A senha dos logins da loja é gerida pelo administrador dela (tela Funcionários), não pelo painel. A de contas com e-mail depende de um provedor de e-mail ou do terminal (`account:create`).
+- **Gestão do painel:** não há tela para bloquear empresa (`Empresa.status`), gerenciar outros super admins ou desativar planos. A senha dos logins da loja é gerida pelo administrador dela (tela Funcionários), não pelo painel. A das demais contas depende de um provedor de e-mail ou da [recuperação pelo terminal](recuperacao-de-acesso.md).
 - **Exportação:** só vendas. Produtos, estoque e movimentações de caixa ainda não têm exportação.
 - **Reprocessamento:** eventos de webhook com erro ficam registrados, sem botão para reprocessar.
-- **Auditoria:** consulta só pela empresa (últimos 50); não há busca global nem retenção definida.
+- **Auditoria:** consulta só pela empresa (últimos 50); não há busca global nem retenção definida. Registros sem empresa, como os links emitidos pelo terminal, só aparecem no banco.
 - **2FA:** trocar `PDV_CHAVE_DADOS` ainda exige redefinir as contas do painel pelo terminal ([plano de rotação](rotacao-chaves.md)).

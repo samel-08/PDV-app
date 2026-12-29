@@ -12,15 +12,18 @@
 10. **E-mail recusado como login novo.** Um e-mail é global: aceitá-lo obrigaria a revelar o conflito ou a fingir um cadastro. A recusa vale para qualquer e-mail, exista ou não.
 11. **Envio com reserva.** Uma linha por aviso e destinatário, com reserva de 10 minutos e chave de idempotência para o provedor.
 12. **Conflito pelo saldo lido, não por versão.** Toda venda atualiza `updatedAt`. Usá-lo como versão recusaria a troca de preço de um produto que está vendendo. Se o saldo voltou ao valor lido, gravar por cima não perde nada.
-13. **Quem criou o login decide quem cuida dele.** É a única regra que não precisa olhar outras empresas. Contar vínculos, como antes, revelava a resposta. O custo: em contas com e-mail, a loja não muda mais o nome nem vê o link de senha.
+13. **Quem criou o login decide quem cuida dele.** É a única regra que não precisa olhar outras empresas. Contar vínculos, como antes, revelava a resposta. O custo: em todo login sem o código da loja, inclusive os antigos que não são e-mail, a loja não muda mais o nome nem vê o link de senha.
 14. **Login da loja só abre a própria loja.** Assim, definir a senha dele nunca dá acesso a outra empresa, mesmo com um vínculo criado à mão no banco.
-15. **Planilha ambígua é resolvida pela própria planilha.** Um `12,90` no arquivo mostra que `1.500` é milhar. Sem essa evidência, a linha é recusada.
+15. **Planilha ambígua é resolvida pela própria planilha.** Um `12,90` no arquivo mostra que `1.500` é milhar. Sem essa evidência, a linha é recusada. O preço só aceita a evidência de outros preços.
+16. **O terminal emite um link, não uma senha.** Quem opera não conhece a senha, e valem as mesmas regras de prazo, sessão e auditoria dos outros links. A conferência em dois passos evita a conta errada. `account:create` fica só para reativar contas.
+17. **Links antigos recusados no uso, não apagados na migração.** A regra vale também para bancos já atualizados e não muda o SQL conferido da v6.
 
 ## Riscos e limitações
 
 - Durante a migração no PostgreSQL, as tabelas monetárias ficam travadas. O tempo com grande volume não foi medido.
 - O readiness da v5 responde 503 num banco v6. Para voltar por completo, use `db:centavos:reverter`.
 - A fila do SQLite vale por processo. Dois processos no mesmo arquivo ainda podem ter recusas, sem corromper dados.
-- Funcionários criados pela loja não recuperam a senha sozinhos por e-mail; o administrador gera o link. Contas existentes com e-mail continuam como estavam.
+- Funcionários criados pela loja não recuperam a senha sozinhos por e-mail; o administrador gera o link. As contas sem o código da loja dependem de um provedor de e-mail ou do terminal.
+- O sistema não confirma que o e-mail de login pertence à pessoa. Um endereço digitado errado recebe o link dela.
 - Avisos com envio parcial antes da v6 podem ser repetidos uma vez, porque não havia registro por destinatário.
 - Se o processo cair entre o envio e a gravação, o e-mail pode sair duas vezes, a menos que o provedor use a chave de idempotência.

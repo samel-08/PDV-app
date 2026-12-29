@@ -100,9 +100,10 @@ Contrato: `ProvedorEmail`, em `src/lib/email.ts`.
 
 ### O que já está pronto
 
-- Convites, redefinição de senha e avisos usam a mesma interface.
-- "Esqueci minha senha" envia depois da resposta: a demora do provedor não
-  revela se a conta existe.
+- Redefinição de senha e avisos usam a mesma interface. O convite de um login
+  da loja é entregue pelo administrador, porque o login não é um e-mail.
+- "Esqueci minha senha" consulta a conta e envia depois da resposta: o tempo não
+  revela se ela existe.
 - Cada aviso tem um registro por destinatário (`EnvioNotificacao`). Quem já
   recebeu não recebe de novo quando outro falha.
 - Os avisos levam `chaveIdempotencia`, igual em todas as repetições.

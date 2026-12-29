@@ -79,10 +79,16 @@ Ensaie primeiro numa cópia da base.
 3. Backup: no PostgreSQL, `pg_dump` (obrigatório, não é automático). No SQLite, o
    instalador cria `backups/antes-v6-*.db`.
 4. `npm run db:init`. No PostgreSQL as tabelas monetárias ficam travadas durante
-   a conversão.
+   a conversão, que tem limite de 10 minutos. Se passar disso, tudo é desfeito.
 5. Guarde o relatório `reconciliacao-v6-*.json`.
 6. Suba o aplicativo novo e confira `/api/health/ready`, uma venda e o
    fechamento de um caixa.
+7. Recarregue todas as abas abertas. Numa aba antiga, o carrinho ainda transforma
+   `1,5` em 15, sem que o servidor perceba, e salvar um produto é recusado.
+
+Links de senha e convites gerados pela loja antes da atualização deixam de valer.
+Para quem ainda não tinha criado a senha, cadastre um login da loja ou use a
+[recuperação de acesso](recuperacao-de-acesso.md).
 
 O aplicativo v6 não funciona num banco v5. Atualize o banco antes de subir a
 versão nova.
@@ -99,6 +105,9 @@ versão nova.
 `db:centavos:reverter` também apaga `EnvioNotificacao`, o controle de quem já
 recebeu cada aviso por e-mail.
 
+Com a v5 no ar, voltam também os problemas corrigidos no aplicativo: editar um
+produto pode apagar vendas simultâneas, e o carrinho lê `1,5` como 15.
+
 ## Validação
 
 Feita em 28/12/2026, com SQLite e PostgreSQL 17.6 local e descartável.
@@ -112,7 +121,7 @@ Feita em 28/12/2026, com SQLite e PostgreSQL 17.6 local e descartável.
 | Backup e restauração (`VACUUM INTO`; `pg_dump`/`pg_restore`) | Os mesmos arquivos |
 | Duas instâncias migrando ao mesmo tempo (PostgreSQL) | `tests/postgres/centavos.test.ts` |
 | Combinações de pagamento e concorrência de venda, estoque e caixa | `tests/operational/operacao.test.ts` |
-| Código real da v5 vendendo num banco v6, nos dois bancos | Ensaio manual: 25 vendas em cada, sem divergência |
+| Código real da v5 vendendo num banco v6, nos dois bancos | Ensaio manual no commit `10bbd36`: 25 vendas em cada, sem divergência |
 
 **Não validado:** base real de cliente e tempo de migração com muito volume.
 

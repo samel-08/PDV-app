@@ -22,7 +22,7 @@ O sistema MUST recusar valores com mais de duas casas, negativos ou ambíguos.
 - **THEN** o valor é recusado
 
 ### Requirement: Leitura única de números
-Quantidades, preços e estoques digitados ou importados MUST seguir a mesma regra de separadores, sem descartar nenhum. Texto que possa ser dois números MUST ser recusado com as duas leituras na mensagem.
+Quantidades, preços e estoques digitados ou importados MUST seguir a mesma regra de separadores, sem descartar nenhum. Texto que possa ser dois números MUST ser recusado; em quantidades e planilhas, a mensagem MUST mostrar as duas leituras.
 
 #### Scenario: Quantidade fracionária
 - **WHEN** o operador digita `1,5`, `1.5`, `0,500` ou `0.500`
@@ -39,3 +39,7 @@ Quantidades, preços e estoques digitados ou importados MUST seguir a mesma regr
 #### Scenario: Valor ilegível na planilha
 - **WHEN** o preço, o custo ou o estoque de uma linha não pode ser lido
 - **THEN** a linha é recusada com o motivo, e nenhum zero é gravado no lugar
+
+#### Scenario: Código com máscara
+- **WHEN** a célula de código guarda 12 com a máscara `"REF"0000`
+- **THEN** o código importado é `REF0012`, e nenhum outro produto é alterado

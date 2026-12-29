@@ -8,7 +8,9 @@ provedor de pagamento contratados. Nenhuma credencial real está no repositório
 - 1 instância Node.js 22.12+ rodando `next start` (ou o build `standalone`) atrás de um proxy HTTPS
   (Nginx, Caddy ou o balanceador da hospedagem).
 - PostgreSQL 15+ gerenciado, com backup automático e PITR, na mesma região.
-- Variáveis de ambiente no cofre de segredos da hospedagem (não em arquivo versionado).
+- Variáveis de ambiente no cofre de segredos da hospedagem (não em arquivo versionado). Os comandos
+  `npm run` de banco e contas leem um arquivo `.env` e falham sem ele. Com as variáveis já no
+  ambiente, rode o script direto, por exemplo `node --import tsx scripts/database.ts init`.
 
 ## Variáveis obrigatórias em produção
 
@@ -35,7 +37,8 @@ remova), `PDV_PAGAMENTO_SIMULADO_SEGREDO`, `PDV_TEST_POSTGRES_URL`.
 
 ## Passo a passo
 
-1. `npm ci` com `PDV_DB_PROVIDER=postgresql` (o `postinstall` gera o cliente PostgreSQL).
+1. `npm ci --include=dev` com `PDV_DB_PROVIDER=postgresql` (o `postinstall` gera o cliente PostgreSQL).
+   Sem `--include=dev`, `NODE_ENV=production` deixa de fora o `prisma` e o `tsx`, usados nos próximos passos.
 2. `npm run db:init` (instala o schema v6 no banco vazio ou atualiza um v4 ou v5; antes, faça `pg_dump` e siga [a atualização para a v6](plano-centavos-v6.md#como-atualizar)). Para trazer uma loja existente em SQLite,
    siga a transferência em [postgresql-producao.md](postgresql-producao.md).
 3. `npm run admin:create` com `ADMIN_NAME/ADMIN_LOGIN/ADMIN_PASSWORD` temporários; depois remova a senha do ambiente.

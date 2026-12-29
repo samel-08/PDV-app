@@ -9,6 +9,10 @@ Os valores de venda, caixa e estoque eram gravados em ponto flutuante. Somas e c
 - **Concorrência:** trava por produto, uma só venda por finalização e fila de transações no SQLite.
 - **Volta para a v5:** comando que restaura o schema anterior sem perder vendas.
 - **Logins por loja:** o login criado pela loja recebe o código dela. **BREAKING:** e-mail deixa de ser aceito como login de novos funcionários.
+- **Leitura de números:** regra única para telas e planilhas. Texto ambíguo é recusado.
+- **Edição de estoque:** saldo desatualizado é recusado. **BREAKING:** gravar saldo absoluto pela API exige `estoqueAnterior`.
+- **Funcionários:** respostas sem sinais de outras empresas. **BREAKING:** a loja não renomeia nem recebe o link de senha de logins sem o código dela.
+- **Recuperação de acesso:** link emitido pelo terminal, com conferência e auditoria.
 - **Avisos:** envio controlado por destinatário.
 - **QR Code** do autenticador, gerado no navegador.
 - **Regras de cobrança** lidas sempre do banco, sem cache por processo.
