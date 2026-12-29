@@ -1,0 +1,181 @@
+/** Leitura de quantidades, preços e estoques digitados ou importados de planilhas. */
+import assert from "node:assert/strict";
+import test from "node:test";
+import * as XLSX from "xlsx";
+import { lerEstoqueDaCelula, lerPrecoDaCelula, reaisParaCentavos } from "../src/lib/dinheiro";
+import {
+  lerQuantidade,
+  lerQuantidadeDeVenda,
+  quantidadeParaCampo,
+  separadorDecimal,
+  type Separador,
+} from "../src/lib/numero";
+import { parseProdutosCsv } from "../src/lib/csv-produtos-import";
+import { autoDetectMapping, normalizeRows, parseFileBuffer } from "../src/lib/importar-produtos-flexivel";
+
+test("quantidade digitada: vírgula e ponto valem o mesmo, com até três casas", () => {
+  for (const [texto, quantidade] of [
+    ["1,5", 1.5], ["1.5", 1.5], ["0,500", 0.5], ["0.500", 0.5], ["0.5", 0.5], [",5", 0.5], [".5", 0.5],
+    ["1", 1], ["12", 12], ["1500", 1_500], ["1,", 1], ["0,125", 0.125], ["0.125", 0.125], ["1,500", 1.5],
+    ["12,345", 12.345], ["1,5000", 1.5], ["1.234,5", 1_234.5], ["1,234.5", 1_234.5], ["1.234.567", 1_234_567],
+    [" 2,5 ", 2.5], ["-2,5", -2.5], ["1000000", 1_000_000],
+  ] as const)
+    assert.deepEqual(lerQuantidade(texto), { valor: quantidade, erro: null }, texto);
+});
+
+test("quantidade ambígua ou inválida é recusada com mensagem, nunca adivinhada", () => {
+  for (const [texto, trecho] of [
+    ["1.500", '"1.500" pode ser 1,5 ou 1500. Escreva 1,5 ou 1500.'],
+    ["12.345", "pode ser 12,345 ou 12345"],
+    ["-1.500", "pode ser -1,5 ou -1500"],
+    ["1,2345", "três casas"],
+    ["", "quantidade válida"], ["abc", "quantidade válida"], ["1 5", "quantidade válida"], ["1,5,5", "quantidade válida"],
+    ["12.34,5", "quantidade válida"], ["0.500,5", "quantidade válida"], ["1.5.0", "quantidade válida"], [",", "quantidade válida"],
+    ["1e3", "quantidade válida"], ["2kg", "quantidade válida"], ["99999999999", "limite"],
+  ] as const) {
+    const { valor, erro } = lerQuantidade(texto);
+    assert.equal(valor, null, texto);
+    assert.ok(erro?.includes(trecho), `${texto}: ${erro}`);
+  }
+  assert.match(lerQuantidadeDeVenda("0").erro ?? "", /maior que zero/);
+  assert.match(lerQuantidadeDeVenda("-1").erro ?? "", /maior que zero/);
+  assert.match(lerQuantidadeDeVenda("1000001").erro ?? "", /limite/);
+  assert.equal(lerQuantidadeDeVenda("0,001").valor, 0.001);
+});
+
+test("todo peso de 0,001 a 20,000 vai e volta pelo campo sem perda", () => {
+  for (let g = 1; g <= 20_000; g++) {
+    const quantidade = g / 1000;
+    const casas = quantidade.toFixed(3);
+    // Como o campo mostra, como a balança escreve e com ponto (se não for ambíguo).
+    const textos = [quantidadeParaCampo(quantidade), casas.replace(".", ","), ...(g < 1000 ? [casas] : [])];
+    for (const texto of textos)
+      if (lerQuantidade(texto).valor !== quantidade) assert.fail(`${texto} → ${lerQuantidade(texto).valor}`);
+  }
+});
+
+test("preço digitado: três casas nunca viram milhar por engano", () => {
+  for (const [texto, centavos] of [
+    ["0.500", NaN], ["0,500", NaN], ["0.50", 50], ["0,50", 50], ["1.234", 123_400], ["1,234", NaN], ["1.234,56", 123_456],
+    ["1,234.56", 123_456], ["12.34,56", NaN], ["1.2.3,45", NaN], ["9999999,99", 999_999_999], ["10000000", NaN],
+  ] as const)
+    assert.equal(reaisParaCentavos(texto), centavos, texto);
+});
+
+test("preço e estoque de planilha em texto: formato brasileiro, internacional e ambíguo", () => {
+  const preco = (texto: string, decimal: Separador | null = null) => lerPrecoDaCelula({ texto }, decimal).valor;
+  for (const [texto, centavos] of [
+    ["1.234,56", 123_456], ["1,234.56", 123_456], ["R$ 1.234,56", 123_456], ["12,90", 1_290], ["12.90", 1_290], ["12", 1_200],
+    ["1.234.567,89", 123_456_789], ["1,234,567.89", 123_456_789], ["0,005", 1], ["12,3456", 1_235], ["0", 0],
+    ["1.234", null], ["1,234", null], ["", null], ["-1", null], ["grátis", null], ["US$ 10", null], ["1.23,45", null],
+    ["12.345,6,7", null], ["99999999", null],
+  ] as const)
+    assert.equal(preco(texto), centavos, texto);
+  // O resto do arquivo desfaz a dúvida.
+  assert.deepEqual([preco("1.234", ","), preco("1.234", "."), preco("1,234", "."), preco("1,005", ",")], [123_400, 123, 123_400, 101]);
+  assert.match(lerPrecoDaCelula({ texto: "1.234" }, null).erro ?? "", /pode ser 1,234 ou 1234\. Use uma célula numérica ou escreva 1234 ou 1,2340\./);
+  assert.equal(preco("1,2340"), 123);
+  const estoque = (texto: string, decimal: Separador | null = null) => lerEstoqueDaCelula({ texto }, decimal).valor;
+  assert.deepEqual([estoque("0,500"), estoque("0.500"), estoque("10,000", ","), estoque("10,000", "."), estoque("10,000")], [0.5, 0.5, 10, 10_000, null]);
+  assert.equal(separadorDecimal(["12,90", "1.500", "7"]), ",");
+  assert.equal(separadorDecimal(["1,234.56"]), ".");
+  assert.equal(separadorDecimal(["1.234.567"]), ",");
+  assert.equal(separadorDecimal(["12,90", "12.90"]), null);
+  assert.equal(separadorDecimal(["1.500", "7", "abc"]), null);
+});
+
+test("número nativo do Excel vira centavos pelos dígitos, sem conta em ponto flutuante", () => {
+  const preco = (numero: number) => lerPrecoDaCelula({ texto: String(numero), numero }, ",").valor;
+  // 1.005 * 100 = 100.49999999999999; o resíduo de 19,90 × 3 não tira um centavo.
+  for (const [numero, centavos] of [[1.005, 101], [8.575, 858], [19.9 * 3, 5_970], [0.1 + 0.2, 30], [1234.56, 123_456], [1500, 150_000], [1e-9, 0], [-1, null], [1e20, null], [10_000_000, null]] as const)
+    assert.equal(preco(numero), centavos, String(numero));
+  for (let c = 0; c <= 999_999; c += 7) if (preco(c / 100) !== c) assert.fail(`centavos ${c}`);
+  assert.equal(lerEstoqueDaCelula({ texto: "", numero: 1.234 }, ",").valor, 1.234);
+  assert.equal(lerEstoqueDaCelula({ texto: "", numero: 1 / 3 }, null).valor, 0.333);
+});
+
+type Valor = string | number | [valor: number, formato: string] | null;
+function planilha(linhas: Valor[][], bookType: "xlsx" | "xls") {
+  const folha: XLSX.WorkSheet = {};
+  linhas.forEach((linha, l) =>
+    linha.forEach((valor, c) => {
+      if (valor === null) return;
+      folha[XLSX.utils.encode_cell({ r: l, c })] = Array.isArray(valor)
+        ? { t: "n", v: valor[0], z: valor[1] }
+        : { t: typeof valor === "number" ? "n" : "s", v: valor };
+    }),
+  );
+  folha["!ref"] = XLSX.utils.encode_range({ r: 0, c: 0 }, { r: linhas.length - 1, c: linhas[0].length - 1 });
+  const livro = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(livro, folha, "Produtos");
+  return XLSX.write(livro, { type: "buffer", bookType }) as Buffer;
+}
+function importar(conteudo: Buffer | string, nome: string) {
+  const arquivo = parseFileBuffer(Buffer.from(conteudo), nome);
+  return { arquivo, ...normalizeRows(arquivo.rows, autoDetectMapping(arquivo.headers)) };
+}
+const CABECALHO = ["Codigo", "Nome", "Custo", "Venda", "Estoque", "EAN"];
+
+for (const formato of ["xlsx", "xls"] as const)
+  test(`arquivo .${formato}: células numéricas valem pelo valor, não pelo texto formatado`, () => {
+    const { normalized, errors } = importar(
+      planilha(
+        [
+          CABECALHO,
+          // Antes: o texto "1,234.56" deste formato era gravado como R$ 1,23.
+          [[7, "00000"], "Geladeira", [999.9, "#,##0.00"], [1234.56, "#,##0.00"], [1500, "#,##0"], 7891234567890],
+          ["B", "Queijo", [18.255, '"R$" #,##0.00'], [19.9 * 3, "0.00"], [0.305, "0.0"], null],
+          [null, null, null, null, null, null],
+          ["C", "Texto BR", "1.234,50", "R$ 2.345,67", "10,000", "789"],
+          ["D", "Data", 1, [45778, "d-mmm"], 1, null],
+          ["E", "Percentual", 1, 2, [0.5, "0%"], null],
+          ["F", "Sem custo", null, 5, null, null],
+        ],
+        formato,
+      ),
+      `tabela.${formato}`,
+    );
+    const resumo = normalized.map((r) => [r.codigo, r.precoCustoCentavos, r.precoVendaCentavos, r.estoqueAtual, r.codigoBarras]);
+    assert.deepEqual(resumo, [
+      ["00007", 99_990, 123_456, 1_500, "7891234567890"],
+      ["B", 1_826, 5_970, 0.305, ""],
+      ["C", 123_450, 234_567, 10, "789"],
+      ["F", 0, 500, 0, ""],
+    ]);
+    // O número da linha é o do Excel, mesmo com linha em branco no meio.
+    assert.deepEqual(errors.map((e) => e.line), [6, 7]);
+    assert.match(errors[0].message ?? "", /"Data" não foi importado\. Preço de venda: .*não é um número/);
+    assert.match(errors[1].message ?? "", /Estoque atual: "50%" não é um número/);
+  });
+
+test("planilha com texto internacional, ambíguo ou inválido", () => {
+  const internacional = importar(
+    planilha([CABECALHO, ["A", "Tv", "999.90", "1,234.56", "1,500", null], ["B", "Cabo", "1,000", "2,000", "3", null]], "xlsx"),
+    "us.xlsx",
+  );
+  assert.deepEqual(
+    internacional.normalized.map((r) => [r.precoCustoCentavos, r.precoVendaCentavos, r.estoqueAtual]),
+    [[99_990, 123_456, 1_500], [100_000, 200_000, 3]],
+  );
+  const ambigua = importar(
+    planilha([CABECALHO, ["A", "Tv", "1", "1.234", "1.500", null], ["B", "Cabo", "x", "5", "-2", null], ["C", "Fio", "1", "5", "2", null]], "xlsx"),
+    "ambigua.xlsx",
+  );
+  assert.deepEqual(ambigua.normalized.map((r) => r.codigo), ["C"], "só a linha legível entra");
+  assert.match(ambigua.errors[0].message ?? "", /Preço de venda: "1\.234" pode ser 1,234 ou 1234.*Estoque atual: "1\.500" pode ser 1,5 ou 1500/);
+  // Antes: custo ilegível e estoque negativo eram gravados como zero.
+  assert.match(ambigua.errors[1].message ?? "", /Preço de custo: "x" não é um número; Estoque atual: "-2" é negativo/);
+});
+
+test("CSV brasileiro (ponto e vírgula) e internacional", () => {
+  const br = importar("\uFEFFCodigo;Nome;Custo;Venda;Estoque\r\n1;Queijo;18,00;1.234,56;12,500\r\n2;Pão;0,35;0,75;1.500\r\n", "br.csv");
+  assert.deepEqual(br.normalized.map((r) => [r.precoCustoCentavos, r.precoVendaCentavos, r.estoqueAtual]), [[1_800, 123_456, 12.5], [35, 75, 1_500]]);
+  const us = importar('Codigo,Nome,Custo,Venda,Estoque\n1,Cheese,18.00,"1,234.56","1,500"\n', "us.csv");
+  assert.deepEqual(us.normalized.map((r) => [r.precoCustoCentavos, r.precoVendaCentavos, r.estoqueAtual]), [[1_800, 123_456, 1_500]]);
+
+  const rapida = parseProdutosCsv("Código;Nome;Custo;Preço\n1;Queijo;28,90;1.045,00\n2;Ruim;x;1,00\n");
+  assert.deepEqual(rapida.rows.map((r) => [r.codigo, r.precoCustoCentavos, r.precoVendaCentavos]), [["1", 2_890, 104_500]]);
+  assert.match(rapida.logs.at(-1)?.message ?? "", /"2", custo: "x" não é um número/);
+  const duvida = parseProdutosCsv('Código,Nome,Custo,Preço\n1,Mesa,"1,00","1.234"\n2,Banco,1.00,1.234\n');
+  assert.equal(duvida.rows.length, 0, "arquivo que mistura os formatos não desfaz a ambiguidade");
+});

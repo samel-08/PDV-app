@@ -40,7 +40,9 @@ export async function POST(req: Request) {
       const suggestedMapping = autoDetectMapping(parsed.headers);
 
       // Return only preview rows (max 20)
-      const previewRows = parsed.rows.slice(0, 20);
+      const previewRows = parsed.rows
+        .slice(0, 20)
+        .map((linha) => linha.celulas.map((c) => c.texto));
 
       return NextResponse.json({
         headers: parsed.headers,

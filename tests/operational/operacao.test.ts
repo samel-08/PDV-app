@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { randomBytes, randomUUID } from "node:crypto";
 import { PrismaClient } from "@prisma/client";
+import * as XLSX from "xlsx";
 import { diagnosticarCentavos } from "../../scripts/db/centavos";
 import { criarBancoTeste } from "../helpers/banco-teste";
 
@@ -177,6 +178,36 @@ test("operação em centavos pelas rotas reais", async (t) => {
       ]);
       assert.ok(respostas.every((r) => r.status < 300), JSON.stringify(respostas.filter((r) => r.status >= 300)));
       assert.equal(await saldo(id), 6.4); // 10 − 4,2 + 0,6
+    });
+
+    await t.test("importação de Excel pelas rotas reais grava os centavos certos e recusa o ambíguo", async () => {
+      const livro = XLSX.utils.book_new();
+      const folha = XLSX.utils.aoa_to_sheet([
+        ["Codigo", "Nome", "Custo", "Venda", "Estoque"],
+        ["XLS1", "Geladeira", 999.9, 1234.56, 1.234],
+        ["XLS2", "Fogão", "1.000,10", "1.234,56", "0,500"],
+        ["XLS3", "Ambíguo", "1.00", "1.234", "1"],
+      ]);
+      folha.D2.z = "#,##0.00";
+      XLSX.utils.book_append_sheet(livro, folha, "Produtos");
+      const bytes = new Uint8Array(XLSX.write(livro, { type: "buffer", bookType: "xlsx" }) as Buffer);
+      const enviar = async (rota: (r: Request) => Promise<Response>, campos: Record<string, string> = {}) => {
+        const form = new FormData();
+        form.set("arquivo", new File([bytes], "tabela.xlsx"));
+        for (const [campo, valor] of Object.entries(campos)) form.set(campo, valor);
+        return ler(await rota(new Request(ORIGIN, { method: "POST", headers: { origin: ORIGIN, cookie }, body: form })));
+      };
+      const analise = await enviar((await import("../../src/app/api/produtos/importar-flexivel/route")).POST);
+      assert.deepEqual((analise.corpo.previewRows as string[][])[0], ["XLS1", "Geladeira", "999,9", "1234,56", "1,234"]);
+      const executar = (await import("../../src/app/api/produtos/importar-flexivel/executar/route")).POST;
+      const r = await enviar(executar, { mapping: JSON.stringify(analise.corpo.suggestedMapping), mode: "atualizar" });
+      assert.deepEqual([r.status, r.corpo.criados, r.corpo.erros], [200, 2, 1], JSON.stringify(r.corpo));
+      assert.match(JSON.stringify(r.corpo.detalhes), /"line":4,"status":"erro".*pode ser 1,234 ou 1234/);
+      const gravados = await db.produto.findMany({ where: { codigo: { startsWith: "XLS" } }, orderBy: { codigo: "asc" } });
+      assert.deepEqual(
+        gravados.map((p) => [p.codigo, p.precoCustoCentavos, p.precoVendaCentavos, p.estoqueAtual]),
+        [["XLS1", 99_990, 123_456, 1.234], ["XLS2", 100_010, 123_456, 0.5]],
+      );
     });
 
     await t.test("fechamento em paralelo com vendas, sangrias e reforços: o saldo esperado é o gravado", async () => {

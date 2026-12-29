@@ -1,5 +1,5 @@
 import { parse } from "csv-parse/sync";
-import { centavosDePlanilha } from "@/lib/dinheiro";
+import { lerPrecoDaCelula, separadorDasCelulas } from "@/lib/dinheiro";
 import type { UnidadeMedida } from "@/lib/validators";
 import { UNIDADES } from "@/lib/validators";
 
@@ -68,20 +68,10 @@ function resolveField(record: Record<string, string>, field: keyof ParsedRowKeys
   return "";
 }
 
-/** Número em pt-BR (1.234,56) ou simples (12.5). */
-export function parseDecimalValue(raw: string): number {
-  const t = String(raw ?? "")
-    .trim()
-    .replace(/\s/g, "")
-    .replace(/R\$/i, "");
-  if (!t) return NaN;
-  const hasComma = t.includes(",");
-  const hasDot = t.includes(".");
-  if (hasComma && hasDot) {
-    return Number(t.replace(/\./g, "").replace(",", "."));
-  }
-  if (hasComma) return Number(t.replace(",", "."));
-  return Number(t);
+/** O Excel em português salva CSV com ponto e vírgula; o cabeçalho mostra qual foi usado. */
+export function delimitadorCsv(texto: string): "," | ";" {
+  const cabecalho = texto.split(/\r?\n/).find((linha) => linha.trim()) ?? "";
+  return cabecalho.split(";").length > cabecalho.split(",").length ? ";" : ",";
 }
 
 export function normalizeUnidadeMedida(raw: string): UnidadeMedida | null {
@@ -138,6 +128,7 @@ export function parseProdutosCsv(text: string): {
   try {
     records = parse(stripped, {
       columns: true,
+      delimiter: delimitadorCsv(stripped),
       skip_empty_lines: true,
       trim: true,
       relax_column_count: true,
@@ -171,6 +162,9 @@ export function parseProdutosCsv(text: string): {
     });
   }
 
+  const decimal = separadorDasCelulas(
+    records.flatMap((r) => [{ texto: resolveField(r, "custo") }, { texto: resolveField(r, "precoVenda") }]),
+  );
   const rows: NormalizedProdutoRow[] = [];
   let line = 1;
 
@@ -193,14 +187,15 @@ export function parseProdutosCsv(text: string): {
     }
     const codigoFinal = codigo.slice(0, 64);
 
-    const precoCustoCentavos = centavosDePlanilha(resolveField(record, "custo"));
-    const precoVendaCentavos = centavosDePlanilha(resolveField(record, "precoVenda"));
-    if (Number.isNaN(precoCustoCentavos)) {
-      logs.push({ level: "warn", line, message: `Custo inválido para "${codigoFinal}". Linha ignorada.` });
-      continue;
-    }
-    if (Number.isNaN(precoVendaCentavos)) {
-      logs.push({ level: "warn", line, message: `Preço de venda inválido para "${codigoFinal}". Linha ignorada.` });
+    const custo = lerPrecoDaCelula({ texto: resolveField(record, "custo") }, decimal);
+    const venda = lerPrecoDaCelula({ texto: resolveField(record, "precoVenda") }, decimal);
+    if (custo.valor === null || venda.valor === null) {
+      const campos = [custo.erro && `custo: ${custo.erro}`, venda.erro && `preço de venda: ${venda.erro}`];
+      logs.push({
+        level: "warn",
+        line,
+        message: `Linha ignorada: "${codigoFinal}", ${campos.filter(Boolean).join("; ")}`,
+      });
       continue;
     }
 
@@ -220,8 +215,8 @@ export function parseProdutosCsv(text: string): {
       codigo: codigoFinal,
       nome: nome.slice(0, 200),
       categoriaNome: resolveField(record, "categoria"),
-      precoCustoCentavos,
-      precoVendaCentavos,
+      precoCustoCentavos: custo.valor,
+      precoVendaCentavos: venda.valor,
       unidadeMedida,
     });
   }

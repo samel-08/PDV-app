@@ -7,6 +7,18 @@
  * resposta das APIs, tela e colunas legadas mantidas até a v7.
  */
 
+import {
+  conformeArquivo,
+  digitosDoNumero,
+  escalar,
+  lerNumero,
+  MAXIMO_ESTOQUE,
+  mensagemAmbigua,
+  separadorDecimal,
+  type Lido,
+  type Separador,
+} from "@/lib/numero";
+
 /** Maior valor aceito numa entrada: R$ 9.999.999,99. */
 export const MAXIMO_ENTRADA_CENTAVOS = 999_999_999;
 /** Limite das colunas INTEGER: R$ 21.474.836,47. */
@@ -21,38 +33,61 @@ export function centavosDeNumero(valor: number): number {
 
 /**
  * Texto digitado → centavos, lendo os dígitos, sem ponto flutuante. Aceita
- * "89,90", "89.9", "1.234,56", "1,234.56" e "1.234" (milhar). NaN para texto
- * inválido ou ambíguo ("1,005" não é adivinhado).
+ * "89,90", "89.9", "1.234,56", "1,234.56" e "1.234" (milhar: preço digitado não
+ * tem três casas). NaN para texto inválido ou ambíguo ("1,005", "0.500").
  */
 export function reaisParaCentavos(texto: string): number {
-  const limpo = texto.trim().replace(/^R\$\s*/, "");
-  const normal = /,\d{1,2}$/.test(limpo)
-    ? limpo.replace(/\./g, "").replace(",", ".")
-    : /^\d{1,3}(\.\d{3})+$/.test(limpo)
-      ? limpo.replace(/\./g, "")
-      : /^\d{1,3}(,\d{3})+\.\d{1,2}$/.test(limpo)
-        ? limpo.replace(/,/g, "")
-        : limpo;
-  const m = /^(\d{1,7})(?:\.(\d{1,2}))?$/.exec(normal);
-  if (!m) return Number.NaN;
-  return Number(m[1]) * 100 + Number((m[2] ?? "0").padEnd(2, "0"));
+  const leitura = lerNumero(texto.trim().replace(/^R\$\s*/, ""), (s) => (s === "." ? "milhar" : null));
+  if (leitura.tipo !== "numero" || leitura.negativo || leitura.fracao.length > 2) return Number.NaN;
+  const centavos = escalar(leitura.inteiro, leitura.fracao, 2);
+  return centavos <= MAXIMO_ENTRADA_CENTAVOS ? centavos : Number.NaN;
+}
+
+/** Célula de planilha: o texto e, quando a célula é numérica, o valor guardado. */
+export type Celula = { texto: string; numero?: number };
+
+const semMoeda = (texto: string) => texto.trim().replace(/^R\$\s*/i, "");
+
+/** Separador decimal demonstrado pelas células de texto; as numéricas não dependem dele. */
+export function separadorDasCelulas(celulas: Celula[]): Separador | null {
+  return separadorDecimal(celulas.filter((c) => c.numero === undefined).map((c) => semMoeda(c.texto)));
+}
+
+function lerCelula(celula: Celula, decimal: Separador | null, casas: number, maximo: number): Lido {
+  const nativo = celula.numero === undefined ? null : digitosDoNumero(celula.numero);
+  if (celula.numero !== undefined && nativo === null) return { valor: null, erro: "número fora do limite" };
+  const texto = nativo ?? semMoeda(celula.texto);
+  // O valor nativo já vem com ponto decimal, qualquer que seja o resto do arquivo.
+  const leitura = lerNumero(texto, conformeArquivo(nativo === null ? decimal : "."));
+  if (leitura.tipo === "invalido") return { valor: null, erro: `"${celula.texto}" não é um número` };
+  if (leitura.tipo === "ambiguo") return { valor: null, erro: mensagemAmbigua(texto, leitura, true) };
+  if (leitura.negativo && /[1-9]/.test(leitura.inteiro + leitura.fracao))
+    return { valor: null, erro: `"${celula.texto}" é negativo` };
+  const valor = escalar(leitura.inteiro, leitura.fracao, casas);
+  if (valor > maximo) return { valor: null, erro: `"${celula.texto}" está acima do limite permitido` };
+  return { valor, erro: null };
 }
 
 /**
- * Preço de planilha → centavos. Aceita mais de duas casas e arredonda meio
- * centavo para cima pelos dígitos do texto ("1,005" vira 101).
+ * Preço de planilha → centavos. Aceita mais de duas casas (resultado de fórmula)
+ * e arredonda meio centavo para cima pelos dígitos.
  */
-export function centavosDePlanilha(texto: string): number {
-  const limpo = texto.trim().replace(/\s/g, "").replace(/R\$/i, "");
-  const normal =
-    limpo.includes(",") && limpo.includes(".")
-      ? limpo.replace(/\./g, "").replace(",", ".")
-      : limpo.replace(",", ".");
-  const m = /^(\d*)(?:\.(\d*))?$/.exec(normal);
-  if (!m || !(m[1] || m[2])) return Number.NaN;
-  const casas = (m[2] ?? "").padEnd(3, "0");
-  const centavos = Number(m[1] || "0") * 100 + Number(casas.slice(0, 2)) + (casas[2] >= "5" ? 1 : 0);
-  return centavos <= MAXIMO_ENTRADA_CENTAVOS ? centavos : Number.NaN;
+export function lerPrecoDaCelula(celula: Celula, decimal: Separador | null): Lido {
+  return lerCelula(celula, decimal, 2, MAXIMO_ENTRADA_CENTAVOS);
+}
+
+/** Estoque de planilha → quantidade com três casas. */
+export function lerEstoqueDaCelula(celula: Celula, decimal: Separador | null): Lido {
+  const lido = lerCelula(celula, decimal, 3, MAXIMO_ESTOQUE * 1000);
+  return lido.valor === null ? lido : { valor: lido.valor / 1000, erro: null };
+}
+
+/** Quantidade digitada: "1,5", "1.5" e "1.500" (milhar). NaN para texto inválido. */
+export function quantidadeDoTexto(texto: string): number {
+  const limpo = texto.trim();
+  if (!/^-?[\d.,]*\d[.,]?$/.test(limpo)) return Number.NaN;
+  const milhar = limpo.includes(",") || /^-?\d{1,3}(\.\d{3})+$/.test(limpo);
+  return Number((milhar ? limpo.replace(/\./g, "") : limpo).replace(",", "."));
 }
 
 /** Centavos → reais, só para exibir ou responder. */
@@ -140,12 +175,4 @@ export function valorDoCampo(texto: string): number {
   const centavos = reaisParaCentavos(texto);
   if (Number.isNaN(centavos)) throw new Error("Informe um valor válido, como 12,50.");
   return reais(centavos);
-}
-
-/** Quantidade digitada: "1,5", "1.5" e "1.500" (milhar). NaN para texto inválido. */
-export function quantidadeDoTexto(texto: string): number {
-  const limpo = texto.trim();
-  if (!/^-?[\d.,]*\d[.,]?$/.test(limpo)) return Number.NaN;
-  const milhar = limpo.includes(",") || /^-?\d{1,3}(\.\d{3})+$/.test(limpo);
-  return Number((milhar ? limpo.replace(/\./g, "") : limpo).replace(",", "."));
 }

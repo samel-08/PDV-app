@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   centavosDeNumero,
-  centavosDePlanilha,
   centavosParaCampo,
   emReais,
   gravarCentavos,
@@ -10,7 +9,6 @@ import {
   milesimos,
   normalizarQuantidade,
   precoPorMarkup,
-  quantidadeDoTexto,
   reais,
   reaisParaCentavos,
   subtotalCentavos,
@@ -129,12 +127,8 @@ test("entradas da API: reais viram centavos; terceira casa, texto e excesso são
 });
 
 test("planilhas e balança", () => {
-  for (const [texto, centavos] of [["1,005", 101], ["1.005", 101], ["1.234,5", 123_450], ["R$ 2", 200], [",5", 50], ["0", 0], ["", NaN], ["-1", NaN], ["99999999", NaN]] as const)
-    assert.equal(centavosDePlanilha(texto), centavos, texto);
   const { rows } = parseProdutosCsv('Código,Nome,Custo,Preço\n1,Queijo,"28,90",45.00\n2,Ruim,x,1\n');
   assert.deepEqual(rows.map((r) => [r.codigo, r.precoCustoCentavos, r.precoVendaCentavos]), [["1", 2_890, 4_500]]);
-  for (const [texto, quantidade] of [["1,5", 1.5], ["7.5", 7.5], ["1.500", 1_500], ["-2,5", -2.5], ["1,", 1], ["x", NaN], ["", NaN]] as const)
-    assert.equal(quantidadeDoTexto(texto), quantidade, texto);
   const cfg = {
     tamanhoCodigoBarras: 13, prefixoIdentificacao: "2", codigoProdutoInicio: 2, codigoProdutoFim: 6,
     pesoValorInicio: 7, pesoValorFim: 12, contemTipo: "VALOR", casasDecimais: 2,

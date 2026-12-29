@@ -20,6 +20,7 @@
     "demo:build": "node scripts/demo.mjs build",
     "demo:start": "node scripts/demo.mjs start",
     "test:pagamentos": "tsx --test tests/pagamentos.test.ts tests/dinheiro.test.ts",
+    "test:entradas": "tsx --test tests/entradas.test.ts",
     "lab:tenancy": "tsx scripts/tenant-lab/run.ts",
     "test:tenancy": "tsx --test tests/tenant-lab/migration.test.ts",
     "db:init": "node --env-file=.env --import tsx scripts/database.ts init",
