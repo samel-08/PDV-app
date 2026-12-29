@@ -46,12 +46,12 @@ import {
   centavosDeNumero,
   centavosParaCampo,
   normalizarQuantidade,
-  quantidadeDoTexto,
   reais,
   reaisParaCentavos,
   subtotalCentavos,
   valorDoCampo,
 } from "@/lib/dinheiro";
+import { lerQuantidadeDeVenda, quantidadeParaCampo } from "@/lib/numero";
 import { calcularPagamentos } from "@/lib/pagamentos";
 import { openVendaPrint } from "@/lib/print-venda";
 
@@ -71,7 +71,12 @@ type CartLine = {
   nome: string;
   precoVendaCentavos: number;
   unidadeMedida: string;
+  /** Última quantidade válida; é a que entra no total e na venda. */
   quantidade: number;
+  /** O que está escrito no campo, preservado como a pessoa digitou. */
+  texto: string;
+  /** Preenchido enquanto o texto não for uma quantidade válida: a venda não fecha. */
+  erro: string | null;
 };
 
 type VendaFull = {
@@ -120,15 +125,14 @@ function labelPagamento(p: string) {
   return p;
 }
 
-const MANUAL_QTY_MIN = 0.1;
+/** Passo dos botões de mais e menos; digitando, vale qualquer peso a partir de 1 g. */
+const MANUAL_QTY_STEP = 0.1;
 
-function manualMinQtyForLine() {
-  return MANUAL_QTY_MIN;
-}
-
-function manualStepForLine() {
-  return MANUAL_QTY_MIN;
-}
+const comQuantidade = (quantidade: number) => ({
+  quantidade,
+  texto: quantidadeParaCampo(quantidade),
+  erro: null,
+});
 
 function ShortcutKey({ children }: { children: ReactNode }) {
   return (
@@ -244,14 +248,17 @@ const CartRow = memo(function CartRow({
   line,
   onInc,
   onSetQty,
+  onSairQty,
   onRemove,
 }: {
   line: CartLine;
   onInc: (id: string, dir: 1 | -1) => void;
   onSetQty: (id: string, raw: string) => void;
+  onSairQty: (id: string) => void;
   onRemove: (id: string) => void;
 }) {
   const subtotal = subtotalCentavos(line.precoVendaCentavos, line.quantidade);
+  const idErro = `erro-quantidade-${line.produtoId}`;
   return (
     <tr className="border-b border-zinc-100 dark:border-zinc-800/80">
       <td className="py-2.5 pr-2 align-middle">
@@ -260,7 +267,7 @@ const CartRow = memo(function CartRow({
           {line.codigo}
         </div>
       </td>
-      <td className="py-2.5 align-middle">
+      <td className="group/qtd py-2.5 align-middle">
         <div className="inline-flex items-center rounded-lg border border-zinc-200 dark:border-zinc-700">
           <button
             type="button"
@@ -271,11 +278,15 @@ const CartRow = memo(function CartRow({
             <Minus className="h-3.5 w-3.5" />
           </button>
           <input
-            className="h-8 w-14 border-x border-zinc-200 bg-transparent text-center text-xs tabular-nums outline-none dark:border-zinc-700"
-            value={String(line.quantidade).replace(".", ",")}
+            id={`quantidade-${line.produtoId}`}
+            className={`h-8 w-16 border-x bg-transparent text-center text-xs tabular-nums outline-none ${line.erro ? "border-red-500 text-red-700 dark:text-red-300" : "border-zinc-200 dark:border-zinc-700"}`}
+            value={line.texto}
             inputMode="decimal"
             onChange={(e) => onSetQty(line.produtoId, e.target.value)}
+            onBlur={() => onSairQty(line.produtoId)}
             aria-label="Quantidade"
+            aria-invalid={line.erro ? true : undefined}
+            aria-describedby={line.erro ? idErro : undefined}
           />
           <button
             type="button"
@@ -286,12 +297,22 @@ const CartRow = memo(function CartRow({
             <Plus className="h-3.5 w-3.5" />
           </button>
         </div>
+        {line.erro ? (
+          <p
+            id={idErro}
+            role="alert"
+            // "" e "0," são o começo de um número: só vira erro ao sair do campo.
+            className={`mt-1 max-w-[11rem] text-[11px] leading-snug text-red-700 dark:text-red-300 ${/^[0.,]*$/.test(line.texto) ? "group-focus-within/qtd:hidden" : ""}`}
+          >
+            {line.erro}
+          </p>
+        ) : null}
       </td>
       <td className="hidden py-2.5 text-right align-middle tabular-nums text-sm text-zinc-700 dark:text-zinc-300 sm:table-cell">
         {formatarCentavos(line.precoVendaCentavos)}
       </td>
       <td className="py-2.5 text-right align-middle text-sm font-bold tabular-nums text-emerald-800 dark:text-emerald-200">
-        {formatarCentavos(subtotal)}
+        {line.erro ? "—" : formatarCentavos(subtotal)}
       </td>
       <td className="py-2.5 pl-1 text-right align-middle">
         <button
@@ -484,8 +505,19 @@ export default function PdvPage() {
     () => calcularPagamentos(total, pagamentos),
     [total, pagamentos],
   );
+  const linhaInvalida = cart.find((l) => l.erro);
   const canFinalize =
-    total > 0 && pagamentos.length > 0 && suficiente && excedenteValido;
+    !linhaInvalida && total > 0 && pagamentos.length > 0 && suficiente && excedenteValido;
+
+  /** Quantidade ilegível não vira a última válida em silêncio: a venda espera a correção. */
+  const abrirFechamento = useCallback(() => {
+    if (linhaInvalida) {
+      toast.push("error", `${linhaInvalida.nome}: ${linhaInvalida.erro}`);
+      document.getElementById(`quantidade-${linhaInvalida.produtoId}`)?.focus();
+      return;
+    }
+    setCheckoutOpen(true);
+  }, [linhaInvalida, toast]);
 
   const showNotFound =
     dq.length >= 2 &&
@@ -512,14 +544,14 @@ export default function PdvPage() {
             nome: p.nome,
             precoVendaCentavos: centavosDeNumero(p.precoVenda),
             unidadeMedida: p.unidadeMedida ?? "UN",
-            quantidade: qRounded,
+            ...comQuantidade(qRounded),
           },
         ];
       }
       const copy = [...prev];
       copy[idx] = {
         ...copy[idx],
-        quantidade: normalizarQuantidade(copy[idx].quantidade + qRounded),
+        ...comQuantidade(normalizarQuantidade(copy[idx].quantidade + qRounded)),
       };
       return copy;
     });
@@ -534,29 +566,31 @@ export default function PdvPage() {
     setQ("");
   }
 
-  function setQty(produtoId: string, raw: string) {
-    const qn = quantidadeDoTexto(raw);
-    if (!Number.isFinite(qn)) return;
-    const clamped = Math.max(MANUAL_QTY_MIN, normalizarQuantidade(qn));
+  function setQty(produtoId: string, texto: string) {
+    const { valor, erro } = lerQuantidadeDeVenda(texto);
     setCart((prev) =>
       prev.map((l) =>
-        l.produtoId === produtoId ? { ...l, quantidade: clamped } : l,
+        l.produtoId === produtoId ? { ...l, texto, erro, quantidade: valor ?? l.quantidade } : l,
       ),
+    );
+  }
+
+  /** Ao sair do campo, "0.500" passa a aparecer como "0,5". Texto inválido fica como está. */
+  function padronizarQty(produtoId: string) {
+    setCart((prev) =>
+      prev.map((l) => (l.produtoId === produtoId && !l.erro ? { ...l, ...comQuantidade(l.quantidade) } : l)),
     );
   }
 
   function inc(produtoId: string, deltaDir: 1 | -1) {
     setCart((prev) =>
-      prev
-        .map((l) => {
-          if (l.produtoId !== produtoId) return l;
-          const step = manualStepForLine();
-          const minQty = manualMinQtyForLine();
-          const currentQty = Math.max(minQty, l.quantidade);
-          const next = normalizarQuantidade(currentQty + deltaDir * step);
-          return { ...l, quantidade: Math.max(minQty, next) };
-        })
-        .filter((l) => l.quantidade > 0),
+      prev.map((l) => {
+        if (l.produtoId !== produtoId) return l;
+        const next = normalizarQuantidade(l.quantidade + deltaDir * MANUAL_QTY_STEP);
+        // O botão "menos" para em 0,1 e nunca aumenta um peso menor que isso.
+        const quantidade = deltaDir > 0 ? next : Math.min(l.quantidade, Math.max(MANUAL_QTY_STEP, next));
+        return { ...l, ...comQuantidade(quantidade) };
+      }),
     );
   }
 
@@ -730,7 +764,7 @@ export default function PdvPage() {
           if (canFinalize && !finalize.isPending) finalize.mutate();
           return;
         }
-        setCheckoutOpen(true);
+        abrirFechamento();
         return;
       }
       if (e.key === "F9") {
@@ -757,6 +791,7 @@ export default function PdvPage() {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
+    abrirFechamento,
     caixaAberto,
     cart.length,
     checkoutOpen,
@@ -986,6 +1021,7 @@ export default function PdvPage() {
                       line={l}
                       onInc={inc}
                       onSetQty={setQty}
+                      onSairQty={padronizarQty}
                       onRemove={remove}
                     />
                   ))}
@@ -1000,7 +1036,7 @@ export default function PdvPage() {
                 Total da venda
               </span>
               <span className="text-3xl font-extrabold tabular-nums tracking-tight text-emerald-800 dark:text-emerald-100">
-                {formatarCentavos(total)}
+                {linhaInvalida ? "—" : formatarCentavos(total)}
               </span>
             </div>
             <button
@@ -1009,7 +1045,7 @@ export default function PdvPage() {
               onClick={() => {
                 setPagamentos([]);
                 setAddValor("");
-                setCheckoutOpen(true);
+                abrirFechamento();
               }}
               className={
                 hasCartItems

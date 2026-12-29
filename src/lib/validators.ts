@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { centavosDeNumero, MAXIMO_ENTRADA_CENTAVOS, normalizarQuantidade } from "@/lib/dinheiro";
+import { MAXIMO_ESTOQUE, MAXIMO_QUANTIDADE_VENDA } from "@/lib/numero";
 
 export const UNIDADES = ["KG", "UN", "CX", "G"] as const;
 export type UnidadeMedida = (typeof UNIDADES)[number];
@@ -23,7 +24,7 @@ const dinheiro = (mensagem = "Informe o valor com no máximo duas casas decimais
 
 /** Quantidade ou saldo com até três casas (gramas); sobras são arredondadas. */
 const quantidadeEstoque = () =>
-  z.coerce.number().finite().min(-1_000_000_000).max(1_000_000_000).transform(normalizarQuantidade);
+  z.coerce.number().finite().min(-MAXIMO_ESTOQUE).max(MAXIMO_ESTOQUE).transform(normalizarQuantidade);
 
 export const FORMAS_PAGAMENTO = ["DINHEIRO", "PIX", "CREDITO", "DEBITO", "OUTROS"] as const;
 export type FormaPagamento = (typeof FORMAS_PAGAMENTO)[number];
@@ -73,7 +74,7 @@ export const vendaCreateSchema = z.object({
         produtoId: z.string().min(1),
         quantidade: z.coerce
           .number()
-          .refine((n) => Number.isFinite(n) && n >= 0.0005 && n <= 1_000_000, "Quantidade inválida."),
+          .refine((n) => Number.isFinite(n) && n >= 0.0005 && n <= MAXIMO_QUANTIDADE_VENDA, "Quantidade inválida."),
       })
     )
     .min(1),

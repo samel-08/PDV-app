@@ -9,11 +9,11 @@ import {
   centavosDeNumero,
   centavosParaCampo,
   precoPorMarkup,
-  quantidadeDoTexto,
   reaisParaCentavos,
   valorDoCampo,
 } from "@/lib/dinheiro";
-import { formatarCentavos, formatBRL, labelUnidadeMedida } from "@/lib/format";
+import { formatarCentavos, formatBRL, formatQty, labelUnidadeMedida } from "@/lib/format";
+import { lerQuantidade, quantidadeParaCampo } from "@/lib/numero";
 import { margemFromPrecos, markupFromPrecos } from "@/lib/produto-precos";
 import type { UnidadeMedida } from "@/lib/validators";
 
@@ -58,16 +58,16 @@ const centavosDoCampo = (texto: string) => reaisParaCentavos(texto) || 0;
 
 function quantidadeDoCampo(texto: string): number {
   if (!texto.trim()) return 0;
-  const quantidade = quantidadeDoTexto(texto);
-  if (Number.isNaN(quantidade)) throw new Error("Informe uma quantidade válida, como 1,5.");
-  return quantidade;
+  const { valor, erro } = lerQuantidade(texto);
+  if (erro !== null) throw new Error(erro);
+  return valor;
 }
 
 function formatPct(n: number): string {
   return new Intl.NumberFormat("pt-BR", { maximumFractionDigits: 2 }).format(n);
 }
 
-const estoqueDoCadastro = (p: Produto) => String(p.estoqueAtual ?? 0).replace(".", ",");
+const estoqueDoCadastro = (p: Produto) => quantidadeParaCampo(p.estoqueAtual ?? 0);
 
 export default function ProdutosPage() {
   const qc = useQueryClient();
@@ -187,8 +187,8 @@ export default function ProdutosPage() {
 
   function atualizarVendaPeloMarkup(custoStr: string, markup: string) {
     const custo = centavosDoCampo(custoStr);
-    const percentual = quantidadeDoTexto(markup);
-    if (custo > 0 && Number.isFinite(percentual))
+    const { valor: percentual } = lerQuantidade(markup);
+    if (custo > 0 && percentual !== null)
       setPrecoVenda(centavosParaCampo(Math.max(0, precoPorMarkup(custo, percentual))));
   }
 
@@ -220,7 +220,7 @@ export default function ProdutosPage() {
     setMarkupStr(String(p.markupPercent ?? 0).replace(".", ","));
     setAtivoForm(p.ativo);
     setEstoqueAtual(estoqueDoCadastro(p));
-    setEstoqueMinimo(String(p.estoqueMinimo ?? 0).replace(".", ","));
+    setEstoqueMinimo(quantidadeParaCampo(p.estoqueMinimo ?? 0));
     setFormOpen(true);
   };
 
@@ -383,7 +383,7 @@ export default function ProdutosPage() {
                       <td className="px-3 py-3">
                         <div className="flex items-center gap-1">
                           <span className={`tabular-nums ${estoqueBaixo ? "font-semibold text-amber-700 dark:text-amber-300" : ""}`}>
-                            {p.estoqueAtual}
+                            {formatQty(p.estoqueAtual)}
                           </span>
                           {estoqueBaixo && (
                             <span className="inline-flex items-center gap-0.5 rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold text-amber-800 dark:bg-amber-900/40 dark:text-amber-200">
@@ -392,7 +392,7 @@ export default function ProdutosPage() {
                             </span>
                           )}
                         </div>
-                        <div className="text-[10px] text-zinc-500">mín: {p.estoqueMinimo}</div>
+                        <div className="text-[10px] text-zinc-500">mín: {formatQty(p.estoqueMinimo)}</div>
                       </td>
                       <td className="px-3 py-3">
                         <span className={p.ativo ? "rounded-full bg-emerald-50 px-2 py-1 text-xs font-semibold text-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-200" : "rounded-full bg-zinc-100 px-2 py-1 text-xs font-semibold text-zinc-700 dark:bg-zinc-900 dark:text-zinc-300"}>
@@ -496,7 +496,7 @@ export default function ProdutosPage() {
         <div className="space-y-3">
           {ajusteProduto && (
             <div className="rounded-lg border border-zinc-200 px-3 py-2 text-xs dark:border-zinc-800">
-              Estoque atual: <span className="font-semibold">{ajusteProduto.estoqueAtual}</span>
+              Estoque atual: <span className="font-semibold">{formatQty(ajusteProduto.estoqueAtual)}</span>
             </div>
           )}
           <div>

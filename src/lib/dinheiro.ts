@@ -82,14 +82,6 @@ export function lerEstoqueDaCelula(celula: Celula, decimal: Separador | null): L
   return lido.valor === null ? lido : { valor: lido.valor / 1000, erro: null };
 }
 
-/** Quantidade digitada: "1,5", "1.5" e "1.500" (milhar). NaN para texto inválido. */
-export function quantidadeDoTexto(texto: string): number {
-  const limpo = texto.trim();
-  if (!/^-?[\d.,]*\d[.,]?$/.test(limpo)) return Number.NaN;
-  const milhar = limpo.includes(",") || /^-?\d{1,3}(\.\d{3})+$/.test(limpo);
-  return Number((milhar ? limpo.replace(/\./g, "") : limpo).replace(",", "."));
-}
-
 /** Centavos → reais, só para exibir ou responder. */
 export function reais(centavos: number): number {
   return centavos / 100;
