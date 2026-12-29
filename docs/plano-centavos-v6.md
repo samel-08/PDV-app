@@ -1,123 +1,121 @@
-# Plano: valores operacionais em centavos inteiros (schema v6)
+# Valores operacionais em centavos inteiros (schema v6)
 
-Situação: **planejado, não iniciado.** A versão 5 do schema foi usada nesta etapa
-para a verificação em duas etapas, as notificações e a configuração da
-plataforma; a migração monetária passa a ser a **v6**.
+Situação: **implementado e validado em bancos descartáveis; não aplicado em
+nenhum banco real.** Antes do primeiro cliente, faça o ensaio com uma cópia da
+base dele (veja [Como atualizar](#como-atualizar)).
 
-## Por que não foi feita agora
+A v6 é a etapa de **expansão**: os centavos entram ao lado dos reais. A remoção
+das colunas antigas fica para a v7, depois de um ciclo estável em produção.
 
-A migração muda ao mesmo tempo o banco de clientes reais (SQLite e PostgreSQL),
-todo cálculo de venda, caixa e relatório e a interface que mostra esses valores.
-Feita pela metade, ela é mais perigosa que o estado atual. A orientação foi não
-começar sem poder terminar e validar com segurança, e o orçamento desta etapa
-foi usado para concluir e testar usuários, recuperação de senha, avisos de
-vencimento e segurança.
+## O que mudou
 
-## Estado atual (o que já protege os valores)
-
-- Campos operacionais em `Float` (double): `Produto.precoCusto`, `precoVenda`;
-  `CaixaSessao.valorInicial`, `saldoFinalEsperado`, `saldoFinalInformado`,
-  `diferenca`; `Venda.total`, `valorRecebido`, `troco`;
-  `ItensVenda.precoUnitario`, `precoCustoSnapshot`, `subtotal`;
-  `PagamentoVenda.valor`; `MovimentacaoCaixa.valor`.
-- A mensalidade já está em centavos (`Plano.valorCentavos`,
-  `CobrancaLicenca.valor` em `DECIMAL(12,2)` no PostgreSQL).
-- Entrada validada ao centavo (`src/lib/validators.ts`); subtotal arredondado
-  por item (`Math.round(preco * quantidade * 100) / 100`) e total acumulado com
-  arredondamento a cada soma (`src/lib/vendas-service.ts`).
-- A transferência para o PostgreSQL já reconcilia somas por empresa em centavos
-  e aponta linhas fora de centavos exatos (`scripts/db/transferencia.ts`).
-
-Riscos que continuam: somas de relatório em ponto flutuante arredondadas só no
-fim, casos de meio centavo que dependem da representação binária, e
-`double precision` no PostgreSQL.
-
-## Escopo da v6
-
-| Muda para inteiro (centavos) | Fica como está |
+| Em centavos inteiros (`*Centavos`) | Continua como estava |
 | --- | --- |
-| Os 16 campos operacionais listados acima | Quantidades (`estoqueAtual`, `estoqueMinimo`, `ItensVenda.quantidade`, `MovimentacaoEstoque.quantidade`): `Float` normalizado a 3 casas (kg) |
-| | `markupPercent` (percentual, não é dinheiro) |
-| | Mensalidade (já em centavos) |
+| `Produto`: custo e venda | Quantidades e estoque: `Float` normalizado a 3 casas (kg) |
+| `CaixaSessao`: valor inicial, esperado, informado e diferença | `markupPercent` (percentual) |
+| `Venda`: total, recebido e troco | Mensalidade (já estava em centavos) |
+| `ItensVenda`: preço, custo e subtotal | Contrato das APIs: continuam em reais |
+| `PagamentoVenda.valor` e `MovimentacaoCaixa.valor` | |
 
-Quantidades por peso ficam fora: mudar para milésimos inteiros é outra
-migração (proposta para a v7) e não é necessária para fechar os centavos.
+- O aplicativo **lê só os centavos** e grava os dois formatos. O cliente Prisma
+  omite as colunas em reais, então ler `venda.total` é erro de compilação.
+- Gatilhos no banco mantêm os dois formatos iguais. Se só os reais forem
+  gravados (é o que a v5 faz), os centavos são preenchidos. Se os dois vierem
+  diferentes, a gravação é recusada.
+- Toda conversão e todo arredondamento ficam em `src/lib/dinheiro.ts`.
+
+O sistema não tem recurso de desconto. Se for criado, deve usar o mesmo módulo.
 
 ## Regras de cálculo
 
-1. **Preço unitário** em centavos por unidade de medida (R$/kg vira centavos/kg).
-2. **Subtotal do item**: `qMil = round(quantidade × 1000)` (inteiro) e
-   `subtotalCentavos = floor((precoCentavos × qMil + 500) / 1000)`, ou seja,
-   meio centavo para cima, sem ponto flutuante no produto.
-3. **Total da venda** = soma dos subtotais (inteiros, exata). **Recebido** =
-   soma dos pagamentos; **troco** = recebido − total.
-4. **Caixa e relatórios**: `SUM` em SQL sobre colunas inteiras; nada é
-   arredondado depois da soma.
-5. **Histórico nunca é recalculado**: cada valor gravado é convertido
-   (`round(valor × 100)`), não refeito a partir de preço × quantidade. O cupom
-   já impresso continua batendo com o banco.
-6. **API e interface** continuam recebendo e mostrando reais. A conversão é
-   feita na borda e lê o texto do número (`"12,34"` vira `1234`), sem
-   multiplicar ponto flutuante.
+1. **Preço unitário** em centavos por unidade de medida.
+2. **Subtotal do item:** preço em centavos × quantidade em milésimos, com meio
+   centavo para cima, em aritmética inteira. Ex.: 0,305 kg a R$ 32,90 = 10,0345,
+   que vira R$ 10,03.
+3. **Total** = soma dos subtotais. **Recebido** = soma dos pagamentos.
+   **Troco** = recebido − total, e só pode sair de dinheiro.
+4. **Lucro** = subtotal gravado − custo × quantidade, com a mesma regra. Pode
+   diferir em até 1 centavo por item do que a v5 mostrava.
+5. **O histórico não é recalculado.** Cada valor gravado é convertido. O
+   comprovante já impresso continua batendo com o banco.
+6. **Entrada:** no máximo duas casas. Texto ambíguo, como `1,005`, é recusado.
+   Planilhas aceitam mais casas e arredondam meio centavo para cima.
 
-## Migração (expandir, depois contrair)
+**Diferença em relação à v5:** só no meio centavo exato, em que o ponto
+flutuante às vezes arredondava para baixo. Em 200 mil cestas aleatórias, todas
+as diferenças foram desse tipo, de 1 centavo (`tests/dinheiro.test.ts`).
 
-**v6, expandir.** Executada numa transação, depois do backup automático
-(`VACUUM INTO` no SQLite, `pg_dump` obrigatório antes no PostgreSQL):
+**Limite:** cada valor vai até R$ 21.474.836,47 (inteiro de 32 bits). Entradas
+param em R$ 9.999.999,99, e uma venda acima do limite é recusada. Somas de
+relatório passam desse valor sem erro.
 
-1. Adiciona as colunas `*Centavos INTEGER` ao lado das atuais.
-2. Preenche as novas colunas:
-   - SQLite: `CAST(ROUND(valor * 100) AS INTEGER)`.
-   - PostgreSQL: `(ROUND(valor::numeric, 2) * 100)::integer`. A conversão para
-     `numeric` evita o `round()` de `double`, que arredonda o meio para o par.
-3. **Reconciliação, que bloqueia a migração se falhar:**
-   - Nenhum valor fora de centavos exatos (`|v × 100 − round(v × 100)| > 1e-6`).
-     Se houver, a migração para e lista as linhas, que são corrigidas à mão
-     antes.
-   - Por venda: `totalCentavos = Σ subtotalCentavos` e
-     `valorRecebido = Σ pagamentos = total + troco` (regra atual de
-     `src/lib/vendas-service.ts`).
-   - Por empresa: contagens e somas antes e depois iguais ao centavo.
-   - Por sessão de caixa: saldo esperado recalculado igual ao gravado.
+## Conferência da migração
 
-   O resultado é salvo em `work/` como relatório.
-4. A aplicação v6 lê só os centavos e **grava os dois formatos** (`Float` =
-   centavos / 100), para permitir voltar atrás.
+A mesma conferência roda antes e depois da conversão, na mesma transação. A
+migração só é confirmada se os dois resultados forem idênticos:
 
-**v7, contrair.** Depois de um ciclo estável em produção, remove as colunas
-`Float`.
+- linhas e somas de cada campo, por empresa;
+- total da venda = soma dos itens;
+- recebido = soma dos pagamentos = total + troco;
+- saldo esperado do caixa = soma das movimentações, e diferença = informado −
+  esperado.
 
-## Rollback
+**Problemas que a base já tinha** (fração de centavo, venda que não fecha)
+bloqueiam a atualização e são listados com o id. Nada é corrigido sozinho.
+Depois de revisar a lista, há dois caminhos: corrigir o registro ou repetir com
+`PDV_V6_ACEITAR_DIVERGENCIAS=true`. O aceite mantém os reais originais e registra
+as divergências no relatório.
 
-- **Antes da v7:** voltar para a versão anterior da aplicação. Ela lê as colunas
-  `Float`, que continuaram sendo gravadas. O banco não precisa voltar.
-- **Falha durante a migração:** a transação desfaz tudo; o backup fica
-  disponível.
-- **Depois da v7:** só restaurando o backup. Por isso a contração espera o
-  ciclo estável.
+**Valor que não cabe em centavos** sempre bloqueia, mesmo com o aceite.
 
-## Arquivos afetados (estimativa)
+## Como atualizar
 
-- Schema e migrações: `prisma/schema.prisma`, uma nova migração SQLite, um novo
-  incremento PostgreSQL no manifesto e o gerador do schema PostgreSQL.
-- Regras de negócio: `src/lib/vendas-service.ts`, as rotas de caixa,
-  `src/lib/caixa-relatorio.ts`, `src/lib/dashboard-service.ts`,
-  `src/lib/exportar-vendas.ts`, os importadores de produtos e
-  `src/lib/validators.ts`.
-- Interface: o cupom (`/print/venda/[id]`), PDV, produtos, caixa e histórico,
-  na conversão de entrada e saída.
-- Ferramentas: a transferência SQLite → PostgreSQL e a reconciliação.
+Ensaie primeiro numa cópia da base.
 
-## Validação exigida antes de concluir
+1. Confira sem alterar nada, com o código novo e a base ainda na v5:
+   `npm run db:centavos:conferir`. O relatório sai em `work/`.
+2. Pare o aplicativo.
+3. Backup: no PostgreSQL, `pg_dump` (obrigatório, não é automático). No SQLite, o
+   instalador cria `backups/antes-v6-*.db`.
+4. `npm run db:init`. No PostgreSQL as tabelas monetárias ficam travadas durante
+   a conversão.
+5. Guarde o relatório `reconciliacao-v6-*.json`.
+6. Suba o aplicativo novo e confira `/api/health/ready`, uma venda e o
+   fechamento de um caixa.
 
-- Testes de propriedade: cestas aleatórias com preços e pesos, comparando o
-  cálculo novo com o atual. Toda diferença precisa ser explicada, só nos casos
-  de meio centavo.
-- Migração de bases de exemplo nos dois bancos, com valores-limite: 0,01,
-  0,1 + 0,2, valores altos, `diferenca` negativa e vendas com vários pagamentos.
-- `test:postgres` em PostgreSQL real, com concorrência no caixa e na venda.
-- Rollback ensaiado: aplicação v5 sobre o banco já migrado para v6.
-- Suítes completas, build e e2e.
+O aplicativo v6 não funciona num banco v5. Atualize o banco antes de subir a
+versão nova.
 
-Estimativa: 2 a 3 dias de desenvolvimento e validação, mais o ensaio com uma
-cópia de base real antes do primeiro cliente.
+## Como voltar atrás
+
+| Situação | O que fazer |
+| --- | --- |
+| Falha durante a migração | Nada: a transação desfaz tudo. |
+| Voltar o aplicativo e o banco | Pare o aplicativo, faça o backup e rode `npm run db:centavos:reverter -- --confirmar` **com o código v6**. Depois publique a v5. As vendas feitas na v6 são mantidas. |
+| Voltar só o aplicativo, em emergência | A v5 vende normalmente num banco v6. O `/api/health/ready` dela responde 503, porque espera o marcador v5. |
+| Restaurar o backup | Última opção: perde o que foi vendido depois dele. |
+
+`db:centavos:reverter` também apaga `EnvioNotificacao`, o controle de quem já
+recebeu cada aviso por e-mail.
+
+## Validação
+
+Feita em 28/12/2026, com SQLite e PostgreSQL 17.6 local e descartável.
+
+| Verificação | Onde |
+| --- | --- |
+| Conversão, arredondamento e comparação com o cálculo antigo | `tests/dinheiro.test.ts` |
+| Migração v2 a v5 → v6 (SQLite) e v4/v5 → v6 (PostgreSQL) | `tests/operational/migration.test.ts`, `tests/postgres/instalador.test.ts` |
+| Valores-limite, bloqueio, aceite, gatilhos, rollback | `tests/operational/centavos.test.ts`, `tests/postgres/centavos.test.ts` |
+| Backup e restauração (`VACUUM INTO`; `pg_dump`/`pg_restore`) | Os mesmos arquivos |
+| Duas instâncias migrando ao mesmo tempo (PostgreSQL) | `tests/postgres/centavos.test.ts` |
+| Combinações de pagamento e concorrência de venda, estoque e caixa | `tests/operational/operacao.test.ts` |
+| Código real da v5 vendendo num banco v6, nos dois bancos | Ensaio manual: 25 vendas em cada, sem divergência |
+
+**Não validado:** base real de cliente e tempo de migração com muito volume.
+
+## Próxima etapa (v7)
+
+Remover as colunas em reais e os gatilhos, depois de um ciclo estável em
+produção. A partir daí, voltar atrás só com o backup. Quantidades em milésimos
+inteiros podem entrar na mesma etapa.

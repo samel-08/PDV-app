@@ -123,7 +123,7 @@ Cada etapa deve resultar em alteração pequena e verificável. Etapas incomplet
 - [x] Registrar contagens e totais do banco de origem e preparar cópia para ensaio, sem dados reais em commits.
 - [x] Definir migrações versionadas. O `db:push` continua uma facilidade local, não um procedimento de atualização de produção.
 - [x] Definir como converter o banco existente: seus dados pertencem a uma empresa identificada explicitamente pelo responsável pela migração.
-- [ ] Definir a estratégia de PostgreSQL e valores monetários: migrar `Float` para centavos inteiros ou `Decimal`, com reconciliação e arredondamento documentados.
+- [x] Definir a estratégia de PostgreSQL e valores monetários: centavos inteiros na v6, com reconciliação e arredondamento documentados ([detalhes](plano-centavos-v6.md)).
 
 **Aceite:** é possível reproduzir o cenário A/B em banco descartável e restaurar o backup de origem. Nenhum comando desta preparação altera o banco real automaticamente.
 

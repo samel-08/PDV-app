@@ -24,8 +24,9 @@ A demonstração e o desenvolvimento usam SQLite; a produção comercial está p
 ## Usuários e acesso
 
 - **Funcionários** (`/funcionarios`, só administrador): cadastrar, editar nome e cargo (administrador, gerente, caixa), bloquear, reativar e encerrar sessões. Mudança de cargo, bloqueio e troca de senha encerram as sessões da pessoa na hora. A loja nunca fica sem um administrador ativo, ninguém altera o próprio acesso, e cada alteração vai para a auditoria.
+- **Login por loja:** o administrador escolhe o usuário e o sistema acrescenta o código da loja (ex.: `maria.k3x9fa`). Assim o cadastro nunca revela logins de outras empresas. E-mail não é aceito como login de novos funcionários; contas existentes continuam iguais.
 - **Convite e senha:** o cadastro não define senha. Ele gera um link de convite (72 horas) que a própria pessoa usa para criar a senha. O administrador também gera links de redefinição (24 horas) para entregar pessoalmente.
-- **Esqueci minha senha** (`/esqueci-senha`): resposta sempre igual, exista a conta ou não. O link chega por e-mail quando houver provedor; o login precisa ser um e-mail. Links têm uso único, guardados apenas como hash e entregues no fragmento da URL (`#token=`), que não aparece em registros do servidor. Redefinir encerra todas as sessões anteriores.
+- **Esqueci minha senha** (`/esqueci-senha`): resposta sempre igual, exista a conta ou não. O link chega por e-mail quando houver provedor; o login precisa ser um e-mail (contas criadas pela plataforma). Para funcionários criados pela loja, o administrador gera o link. Links têm uso único, guardados apenas como hash e entregues no fragmento da URL (`#token=`), que não aparece em registros do servidor. Redefinir encerra todas as sessões anteriores.
 - **Alterar a própria senha:** botão com ícone de chave no menu, para qualquer cargo. Encerra as outras sessões.
 - **Limites de tentativas** compartilhados entre os processos, no banco: login da loja (10 por conta e 50 por IP em 15 minutos), painel (5 e 20), segundo fator (5), pedidos de redefinição (3 por conta e 10 por IP). Atrás de proxy, configure `PDV_PROXIES_CONFIAVEIS`.
 - **Content-Security-Policy** com nonce a cada resposta: só os scripts da aplicação executam. Os estilos inline continuam permitidos. Veja `PDV_CSP` em `.env.example`.
@@ -153,7 +154,16 @@ A migração **não é executada ao abrir o site**. Ela foi testada em arquivos 
 
 Os registros antigos mantêm IDs, datas, estoque e valores; operadores históricos desconhecidos ficam nulos. A numeração da empresa continua a partir da maior venda existente. Tokens de sessão antigos deixam de funcionar: todos precisam entrar novamente.
 
-`db:push` agora é um alias do instalador seguro para compatibilidade. Não execute `npx prisma db push`, `migrate reset` ou SQL experimental contra um banco com dados. O instalador atual aceita SQLite; PostgreSQL exige migração própria.
+`db:push` agora é um alias do instalador seguro para compatibilidade. Não execute `npx prisma db push`, `migrate reset` ou SQL experimental contra um banco com dados. Para PostgreSQL, veja [o guia próprio](docs/postgresql-producao.md).
+
+## Valores em centavos (schema v6)
+
+Vendas, pagamentos, troco, custos e caixa são calculados em centavos inteiros. As telas e APIs continuam em reais. Um banco v5 é atualizado por `npm run db:init`, com conferência de todos os valores; se houver divergência antiga, a atualização para e lista os registros.
+
+- `npm run db:centavos:conferir`: mostra antes, sem alterar nada, o que bloquearia a atualização.
+- `npm run db:centavos:reverter -- --confirmar`: volta o banco para a v5, mantendo as vendas.
+
+Procedimento completo: [valores em centavos](docs/plano-centavos-v6.md).
 
 ## Permissões
 
@@ -206,10 +216,11 @@ O ensaio histórico também continua disponível com `npm run lab:tenancy`; ele 
 
 ## Próximas etapas comerciais
 
-- Contratar hospedagem e PostgreSQL gerenciado; repetir `npm run test:postgres` num PostgreSQL real (concorrência) e ativar backups e monitoramento.
-- Integrar um provedor real de cobrança (Asaas, Mercado Pago ou outro) à interface já preparada, no sandbox dele.
+- Contratar hospedagem e PostgreSQL gerenciado; ativar backups e monitoramento.
+- Escolher um provedor real de cobrança e concluir os [ajustes e testes de sandbox](docs/integracoes-externas.md).
 - Integrar um provedor de e-mail transacional (convites, redefinição de senha e avisos de vencimento já usam a interface `ProvedorEmail`).
-- Valores operacionais em centavos inteiros (schema v6): [plano](docs/plano-centavos-v6.md), ainda não iniciado.
+- Ensaiar a [atualização para a v6](docs/plano-centavos-v6.md) com cópia de uma base real e, depois de um ciclo estável, remover as colunas antigas em reais (v7).
+- Implementar a [rotação de chaves](docs/rotacao-chaves.md).
 - Integrar emissão fiscal do Paraná com os requisitos do lojista e do contador.
 - Validar impressão, leitores e desempenho no notebook de apresentação.
 

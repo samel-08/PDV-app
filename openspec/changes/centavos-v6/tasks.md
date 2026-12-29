@@ -1,0 +1,39 @@
+## 1. Schema e migração
+
+- [x] 1.1 Colunas em centavos e gatilhos (SQLite 007, PostgreSQL 0003).
+- [x] 1.2 Conferência antes e depois, bloqueio, aceite e relatório.
+- [x] 1.3 `db:centavos:conferir` e `db:centavos:reverter`.
+- [x] 1.4 Transferência SQLite → PostgreSQL reconciliada em centavos.
+
+## 2. Aplicação
+
+- [x] 2.1 Módulo único de dinheiro e quantidades.
+- [x] 2.2 Vendas, pagamentos, troco, estoque, caixa, relatórios, importação e exportação.
+- [x] 2.3 Telas PDV, Caixa e Produtos.
+- [x] 2.4 Travas por produto, finalização única e fila no SQLite.
+
+## 3. Limitações anteriores
+
+- [x] 3.1 Logins com código da loja e respostas neutras.
+- [x] 3.2 Envio por destinatário.
+- [x] 3.3 QR Code do autenticador.
+- [x] 3.4 Regras de cobrança sem cache.
+- [x] 3.5 Plano de rotação de chaves (`docs/rotacao-chaves.md`).
+
+## 4. Integrações externas
+
+- [x] 4.1 Revisão das interfaces e requisitos (`docs/integracoes-externas.md`).
+- [ ] 4.2 Escolha e contratação dos fornecedores: depende do responsável pelo produto.
+- [ ] 4.3 Ajustes obrigatórios listados no documento, antes de um provedor real.
+
+## 5. Validação
+
+- [x] 5.1 Testes de cálculo, migração, backup, restauração e volta nos dois bancos.
+- [x] 5.2 Concorrência e combinações de pagamento nos dois bancos.
+- [x] 5.3 Ensaio com o código da v5 num banco v6.
+- [ ] 5.4 Ensaio com cópia de base real, antes do primeiro cliente.
+
+## 6. Etapa seguinte (v7)
+
+- [ ] 6.1 Remover as colunas em reais e os gatilhos, depois de um ciclo estável.
+- [ ] 6.2 Implementar a rotação de chaves.

@@ -1,6 +1,6 @@
 # PostgreSQL em produção
 
-Estado em 15/12/2026, branch `feat/postgres-pagamentos-producao`. A demonstração e o
+Estado em 28/12/2026, schema v6. A demonstração e o
 desenvolvimento local continuam em SQLite; produção comercial deve usar PostgreSQL.
 
 ## Como o projeto escolhe o banco
@@ -8,17 +8,17 @@ desenvolvimento local continuam em SQLite; produção comercial deve usar Postgr
 | Item | SQLite (demo/local) | PostgreSQL (produção) |
 | --- | --- | --- |
 | Schema Prisma | `prisma/schema.prisma` (canônico) | `prisma/postgresql/schema.prisma` (gerado) |
-| Migrações | `prisma/operational-migrations/` (v2 → v3 → v4 → v5 incrementais) | `prisma/postgresql/migrations/0001_v4.sql` + `0002_v5.sql` |
+| Migrações | `prisma/operational-migrations/` (v2 a v6, incrementais) | `prisma/postgresql/migrations/` (`0001_v4.sql` a `0004_v6_envios.sql`) |
 | Instalador | `scripts/db/migrate.ts` | `scripts/db/postgres.ts` |
-| Marcador de versão | `_PdvSchema` (versão 4) | `_PdvSchema` (versão 4, `provedor = postgresql`) |
+| Marcador de versão | `_PdvSchema` (versão 6) | `_PdvSchema` (versão 6, `provedor = postgresql`) |
 
 - Há **uma única fonte de verdade**: altere só `prisma/schema.prisma`. `npm run db:schema:postgres`
   gera o schema PostgreSQL e confere o manifesto de checksums.
 - O cliente Prisma é gerado para um provedor por vez. `npm run db:generate` (também usado por
   `postinstall` e `build`) escolhe pelo `PDV_DB_PROVIDER` ou, na falta dele, pelo protocolo da
   `DATABASE_URL`. `npm run demo:*` força SQLite.
-- `npm run db:init` detecta o provedor: em PostgreSQL instala o schema atual (v5) **somente em um schema
-  vazio** (ou aplica os incrementos publicados a um banco já marcado, como v4 → v5, depois do
+- `npm run db:init` detecta o provedor: em PostgreSQL instala o schema atual (v6) **somente em um schema
+  vazio** (ou aplica os incrementos publicados a um banco já marcado, como v4 ou v5 → v6, depois do
   `pg_dump`), dentro de uma transação, com advisory lock contra instaladores concorrentes; se já estiver
   instalado responde `current`; se houver tabelas sem marcador, recusa sem alterar nada.
 
@@ -38,14 +38,12 @@ desenvolvimento local continuam em SQLite; produção comercial deve usar Postgr
 
 - **Mensalidade**: `Plano.valorCentavos` (inteiro) e `CobrancaLicenca.valor` (`DECIMAL(12,2)` no
   PostgreSQL); webhooks comparam em centavos inteiros.
-- **Operação da loja** (produtos, vendas, caixa) continua em `Float` (`DOUBLE PRECISION`). Os
-  serviços já calculam em centavos e arredondam (`calcularPagamentos`, totais da venda, movimentações).
-  Nesta versão a entrada também foi fechada: `src/lib/validators.ts` aceita no máximo 2 casas e
-  arredonda ao centavo exato preços, abertura, sangria, reforço e saldo informado.
-- A transferência avisa qualquer valor monetário fora de centavos exatos.
-- **Pendência planejada**: migrar os campos monetários operacionais para centavos inteiros (`Int`)
-  na **v6** (a v5 foi usada pela segurança e pelos avisos). Plano com regras de arredondamento,
-  reconciliação, backup e rollback: [plano-centavos-v6.md](plano-centavos-v6.md).
+- **Operação da loja** (produtos, vendas, caixa): colunas `*Centavos` (`INTEGER`), lidas pelo
+  aplicativo. As colunas antigas (`DOUBLE PRECISION`) continuam gravadas até a v7, e gatilhos
+  garantem que os dois formatos sejam iguais.
+- A atualização v5 → v6 confere linhas e somas por empresa na mesma transação e trava as tabelas
+  monetárias enquanto roda. Faça o `pg_dump` antes. Procedimento, bloqueios e volta para a v5:
+  [plano-centavos-v6.md](plano-centavos-v6.md).
 
 ## Concorrência e integridade
 
@@ -55,7 +53,8 @@ Travas portáveis (funcionam igual em SQLite e PostgreSQL), sem SQL específico:
   vendas, sangrias, reforços e fechamento. No PostgreSQL isso trava a linha: o fechamento soma as
   movimentações só depois das vendas em andamento, e uma venda que chega depois do fechamento falha
   com 409 em vez de entrar num caixa fechado.
-- **Estoque**: baixa condicional já existente (`estoqueAtual >= quantidade`).
+- **Estoque**: `travarProduto()` trava a linha do produto, em ordem fixa de id, antes de ler o saldo.
+  Vendas e ajustes simultâneos não perdem movimentações.
 - **Licença**: renovação e estorno usam compare-and-swap sobre `expiraEm`; a operação perdedora é
   desfeita (409/erro temporário) e o provedor reenvia o webhook.
 - **Cobrança**: transições de status atômicas (`PENDENTE/EXPIRADO → PAGO`, `PAGO → ESTORNADO`):
@@ -69,7 +68,7 @@ Ferramenta: `scripts/db/transferir-sqlite-postgres.ts` (`npm run db:transferir`)
 
 1. Agende uma janela sem vendas; pare o aplicativo.
 2. Faça backup do SQLite (copie o arquivo com o app parado ou `VACUUM INTO`).
-3. Atualize o SQLite para a versão atual (v5): `npm run db:init` com a `DATABASE_URL` do SQLite (gera backup
+3. Atualize o SQLite para a versão atual (v6): `npm run db:init` com a `DATABASE_URL` do SQLite (gera backup
    automático antes de atualizar).
 4. Crie o banco PostgreSQL vazio e um usuário próprio do aplicativo.
 5. Com `DATABASE_URL` apontando para o PostgreSQL: `npm run db:generate` e `npm run db:init`.
@@ -89,15 +88,13 @@ controle de tentativas de login não são copiados (todos entram novamente).
   integração completa da plataforma (licenças, painel, cobranças, checkout, isolamento entre
   empresas) e a transferência, cada uma num schema descartável. O script recusa hosts não locais e
   sempre restaura o cliente SQLite no fim.
-- Validação feita nesta sessão com o servidor local do `prisma dev` (PGlite). Limitação: ele
-  serializa transações, então as travas foram validadas quanto à correção, não sob paralelismo real;
-  repetir em um PostgreSQL 15+ de verdade (CI ou homologação) antes do primeiro deploy.
-- Parâmetros usados com o servidor local: `connection_limit=1&pgbouncer=true`.
+- Com `PDV_TEST_PG_BIN` (pasta com `pg_dump` e `pg_restore`), testa também backup e restauração.
+- Validado em 28/12/2026 num PostgreSQL 17.6 local e descartável, com concorrência real.
 
 ## Backup e restauração (PostgreSQL)
 
 - Backup lógico diário: `pg_dump --format=custom --no-owner --file=pdv-AAAAMMDD.dump "$DATABASE_URL_SEM_PARAMETROS_PRISMA"`.
 - Restauração em banco novo e vazio: `pg_restore --no-owner --dbname=<url> pdv-AAAAMMDD.dump`, depois
-  `/api/health/ready` deve responder 200 (schema v5).
+  `/api/health/ready` deve responder 200 (schema v6).
 - Teste a restauração periodicamente em homologação. Prefira também o backup gerenciado/PITR do
   provedor de banco.

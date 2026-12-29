@@ -24,7 +24,7 @@ provedor de pagamento contratados. Nenhuma credencial real está no repositório
 | `PDV_COOKIE_SECURE` | `true` | Cookies só via HTTPS. |
 | `PDV_PAGAMENTO_SIMULADO` | `false` | Obrigatório: o simulador libera licenças sem dinheiro real. |
 | `PDV_LICENCA_OBRIGATORIA` | `true` (comercial) | Empresa sem licença fica só em consulta. |
-| `PDV_LICENCA_AVISO_DIAS` / `PDV_LICENCA_TOLERANCIA_DIAS` | ex.: `5` / `3` | Valores iniciais; depois o super admin ajusta em **Regras de cobrança** no painel. |
+| `PDV_LICENCA_AVISO_DIAS` / `PDV_LICENCA_TOLERANCIA_DIAS` | ex.: `5` / `3` | Valores iniciais, iguais em todas as instâncias; depois o super admin ajusta em **Regras de cobrança** no painel. |
 
 Opcionais: `PDV_ADMIN_2FA_OBRIGATORIO` (vazio = obrigatória em produção; `false` só com
 justificativa), `PDV_CSP` (`ativa` por padrão; `relatorio` para homologar mudanças sem bloquear) e
@@ -36,7 +36,7 @@ remova), `PDV_PAGAMENTO_SIMULADO_SEGREDO`, `PDV_TEST_POSTGRES_URL`.
 ## Passo a passo
 
 1. `npm ci` com `PDV_DB_PROVIDER=postgresql` (o `postinstall` gera o cliente PostgreSQL).
-2. `npm run db:init` (instala o schema v5 no banco vazio ou atualiza um v4 existente). Para trazer uma loja existente em SQLite,
+2. `npm run db:init` (instala o schema v6 no banco vazio ou atualiza um v4 ou v5; antes, faça `pg_dump` e siga [a atualização para a v6](plano-centavos-v6.md#como-atualizar)). Para trazer uma loja existente em SQLite,
    siga a transferência em [postgresql-producao.md](postgresql-producao.md).
 3. `npm run admin:create` com `ADMIN_NAME/ADMIN_LOGIN/ADMIN_PASSWORD` temporários; depois remova a senha do ambiente.
    No primeiro acesso ao `/admin`, cadastre o aplicativo autenticador e guarde os 10 códigos de
@@ -46,7 +46,7 @@ remova), `PDV_PAGAMENTO_SIMULADO_SEGREDO`, `PDV_TEST_POSTGRES_URL`.
 5. Configure o proxy: HTTPS, redirecionamento HTTP→HTTPS, `Strict-Transport-Security: max-age=31536000; includeSubDomains`,
    limite de corpo (ex.: 1 MB) e repasse de `X-Forwarded-For`/`X-Forwarded-Proto`.
 6. Health checks do orquestrador: liveness `GET /api/health`; readiness `GET /api/health/ready`
-   (200 só com banco acessível, schema v5 e configuração de produção válida; 503 caso contrário,
+   (200 só com banco acessível, schema v6 e configuração de produção válida; 503 caso contrário,
    sem detalhes sensíveis).
 7. Agende os avisos de vencimento: `npm run notificacoes:enviar` a cada hora (cron ou agendador da
    hospedagem). Ele gera os avisos internos de todas as empresas e, quando houver provedor de
@@ -59,12 +59,13 @@ remova), `PDV_PAGAMENTO_SIMULADO_SEGREDO`, `PDV_TEST_POSTGRES_URL`.
 
 ## Checklist antes de abrir para clientes
 
-- [ ] Provedor de pagamento escolhido e contratado; adaptador `ProvedorCobranca` implementado e
-      testado no **sandbox** dele (webhook assinado, Pix e cartão em página hospedada).
+- [ ] Provedor de pagamento escolhido e contratado; ajustes obrigatórios e
+      roteiro de sandbox de [integracoes-externas.md](integracoes-externas.md) concluídos.
 - [ ] `PDV_PAGAMENTO_SIMULADO=false` e readiness 200.
 - [ ] Verificação em duas etapas cadastrada em todas as contas do painel; `PDV_CHAVE_DADOS` no cofre e no backup.
 - [ ] Provedor de e-mail transacional integrado (sem ele, convites e senhas são entregues pelo administrador da loja).
 - [ ] `npm run test:postgres` executado contra um PostgreSQL real de homologação (concorrência real).
+- [ ] Atualização para a v6 ensaiada com uma cópia da base do cliente.
 - [ ] Backup automático ativo e uma restauração testada.
 - [ ] Monitoramento de erros e alertas de readiness configurados.
 - [ ] Termos de uso, política de privacidade (LGPD) e política de cancelamento publicados.
@@ -94,4 +95,4 @@ remova), `PDV_PAGAMENTO_SIMULADO_SEGREDO`, `PDV_TEST_POSTGRES_URL`.
 - Limites de tentativas no banco, compartilhados entre processos (login, painel, segundo fator,
   redefinição de senha), com IP do cliente lido conforme `PDV_PROXIES_CONFIAVEIS`.
 - Pendências: limitação de taxa também no proxy, alertas para tentativas repetidas de login no
-  painel e rotação de `PDV_CHAVE_DADOS` sem redefinir as contas.
+  painel e a [rotação de `PDV_CHAVE_DADOS`](rotacao-chaves.md), planejada e não implementada.
