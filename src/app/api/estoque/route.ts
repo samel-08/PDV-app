@@ -10,7 +10,7 @@ import {
   travarProduto,
 } from "@/lib/estoque-service";
 import { prisma } from "@/lib/db";
-import { transacaoOperacional } from "@/lib/transacao";
+import { bancoOcupado, transacaoOperacional } from "@/lib/transacao";
 import { ajusteEstoqueSchema, mensagemDeErro } from "@/lib/validators";
 import { contemTexto } from "@/lib/db-provedor";
 
@@ -49,6 +49,7 @@ export async function POST(req: Request) {
 
       return NextResponse.json({ ok: true, estoqueAtual: novoEstoque });
     } catch (e: unknown) {
+      if (bancoOcupado(e)) throw e; // tenantRoute responde 409, "tente novamente"
       return NextResponse.json(
         { error: mensagemDeErro(e, "Erro no ajuste de estoque."), ...detalhesDoConflito(e) },
         { status: e instanceof AccessError ? e.status : 400 },

@@ -34,8 +34,8 @@ export class EstoqueAlteradoError extends AccessError {
  * depois de `travarProduto`, na mesma transação da gravação. Compara o saldo, e
  * não `updatedAt`, para que mudar só o preço nunca conflite com uma venda.
  */
-export function conferirSaldoLido(produto: { estoqueAtual: number }, lido: number | undefined) {
-  if (lido === undefined)
+export function conferirSaldoLido(produto: { estoqueAtual: number }, lido: number | null | undefined) {
+  if (lido === undefined || lido === null)
     throw new AccessError("Atualize a página e tente de novo: faltou o saldo que estava na tela.", 400);
   if (milesimos(produto.estoqueAtual) !== milesimos(lido))
     throw new EstoqueAlteradoError(lido, normalizarQuantidade(produto.estoqueAtual));

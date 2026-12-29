@@ -58,7 +58,7 @@ export const produtoCreateSchema = z.object({
 });
 
 /** Saldo que estava na tela quando a pessoa digitou o novo; ver `conferirSaldoLido`. */
-const estoqueAnterior = quantidadeEstoque().optional();
+const estoqueAnterior = quantidadeEstoque().nullish();
 
 export const produtoUpdateSchema = produtoCreateSchema.partial().extend({ estoqueAnterior });
 

@@ -5,7 +5,7 @@ import { NextResponse } from "next/server";
 import { emReais, gravarCentavos } from "@/lib/dinheiro";
 import { prisma } from "@/lib/db";
 import { conferirSaldoLido, detalhesDoConflito, travarProduto } from "@/lib/estoque-service";
-import { transacaoOperacional } from "@/lib/transacao";
+import { bancoOcupado, transacaoOperacional } from "@/lib/transacao";
 import { mensagemDeErro, produtoUpdateSchema } from "@/lib/validators";
 import { markupFromPrecos } from "@/lib/produto-precos";
 
@@ -53,6 +53,7 @@ export async function PATCH(req: Request, ctx: Ctx) {
       });
       return NextResponse.json(full && emReais(full));
     } catch (e: unknown) {
+      if (bancoOcupado(e)) throw e; // tenantRoute responde 409, "tente novamente"
       const msg = mensagemDeErro(e, "Erro ao atualizar.");
       if (
         typeof e === "object" &&

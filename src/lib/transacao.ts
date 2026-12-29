@@ -23,3 +23,8 @@ export function transacaoOperacional<T>(
   fila.pdvFilaEscrita = atual.catch(() => undefined);
   return atual;
 }
+
+/** Banco ou linha ocupados além do limite: nada foi gravado e vale tentar de novo. */
+export function bancoOcupado(erro: unknown): boolean {
+  return ["P1008", "P2028", "P2034"].includes((erro as { code?: string } | null)?.code ?? "");
+}

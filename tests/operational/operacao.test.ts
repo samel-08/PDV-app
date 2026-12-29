@@ -182,7 +182,7 @@ test("operação em centavos pelas rotas reais", async (t) => {
 
     const editar = async (id: string, corpo: unknown) =>
       ler(await produto(pedido(corpo, {}, "PATCH"), { params: Promise.resolve({ id }) }));
-    const ajustar = (produtoId: string, quantidade: number, estoqueAnterior?: number) =>
+    const ajustar = (produtoId: string, quantidade: number, estoqueAnterior?: number | null) =>
       chamar("estoque", { produtoId, tipo: "AJUSTE", quantidade, motivo: "Contagem", estoqueAnterior });
 
     await t.test("saldo gravado por uma tela antiga é recusado, sem apagar a venda feita nesse meio-tempo", async () => {
@@ -204,6 +204,9 @@ test("operação em centavos pelas rotas reais", async (t) => {
       // Com o saldo conferido, a alteração passa.
       assert.equal((await editar(id, { estoqueAtual: 12, estoqueAnterior: 8.5 })).corpo.estoqueAtual, 12);
       assert.equal((await ajustar(id, 0.125, 12)).corpo.estoqueAtual, 0.125);
+      // null não é "o saldo era zero": com saldo 0, a gravação também é recusada.
+      assert.equal((await editar(id, { estoqueAtual: 0, estoqueAnterior: 0.125 })).status, 200);
+      assert.deepEqual([(await ajustar(id, 5, null)).status, (await editar(id, { estoqueAtual: 5, estoqueAnterior: null })).status, await saldo(id)], [400, 400, 0]);
       assert.equal((await editar("inexistente", { precoVenda: 1 })).status, 404);
     });
 
@@ -259,6 +262,26 @@ test("operação em centavos pelas rotas reais", async (t) => {
         gravados.map((p) => [p.codigo, p.precoCustoCentavos, p.precoVendaCentavos, p.estoqueAtual]),
         [["XLS1", 99_990, 123_456, 1.234], ["XLS2", 100_010, 123_456, 0.5]],
       );
+    });
+
+    await t.test("reimportar o mesmo Excel atualiza o produto do código com máscara ou decimal, sem trocar nem duplicar", async () => {
+      const executar = (await import("../../src/app/api/produtos/importar-flexivel/executar/route")).POST;
+      const importarPreco = async (preco: number) => {
+        const folha = XLSX.utils.aoa_to_sheet([["Codigo", "Nome", "Venda"], [12, "Com máscara", preco], [10.5, "Decimal", preco], [12, "Sem máscara", 7]]);
+        folha.A2.z = '"MASC"0000';
+        const livro = XLSX.utils.book_new();
+        XLSX.utils.book_append_sheet(livro, folha, "P");
+        const form = new FormData();
+        form.set("arquivo", new File([new Uint8Array(XLSX.write(livro, { type: "buffer", bookType: "xlsx" }) as Buffer)], "codigos.xlsx"));
+        form.set("mapping", JSON.stringify({ codigo: 0, nome: 1, precoVenda: 2 }));
+        form.set("mode", "atualizar");
+        const { corpo } = await ler(await executar(new Request(ORIGIN, { method: "POST", headers: { origin: ORIGIN, cookie }, body: form })));
+        return [corpo.criados, corpo.atualizados, corpo.erros];
+      };
+      assert.deepEqual(await importarPreco(3), [3, 0, 0]);
+      assert.deepEqual(await importarPreco(4), [0, 3, 0]);
+      const gravados = await db.produto.findMany({ where: { codigo: { in: ["MASC0012", "10.5", "12"] } }, orderBy: { codigo: "asc" } });
+      assert.deepEqual(gravados.map((p) => [p.codigo, p.nome, p.precoVendaCentavos]), [["10.5", "Decimal", 400], ["12", "Sem máscara", 700], ["MASC0012", "Com máscara", 400]]);
     });
 
     await t.test("fechamento em paralelo com vendas, sangrias e reforços: o saldo esperado é o gravado", async () => {
