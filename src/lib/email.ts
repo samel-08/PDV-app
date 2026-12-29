@@ -17,6 +17,11 @@ export type MensagemEmail = {
   assunto: string;
   texto: string;
   categoria: CategoriaEmail;
+  /**
+   * Igual em todas as repetições da mesma mensagem. Um provedor real deve
+   * repassá-la (cabeçalho ou parâmetro próprio) para descartar duplicatas.
+   */
+  chaveIdempotencia?: string;
 };
 
 export interface ProvedorEmail {
@@ -25,6 +30,7 @@ export interface ProvedorEmail {
 }
 
 const caixaSimulada: MensagemEmail[] = [];
+const falhasSimuladas = new Set<string>();
 
 /** Mensagens enviadas pelo provedor simulado neste processo (para testes). */
 export function caixaDeSaidaSimulada(): readonly MensagemEmail[] {
@@ -33,10 +39,16 @@ export function caixaDeSaidaSimulada(): readonly MensagemEmail[] {
 export function limparCaixaDeSaidaSimulada() {
   caixaSimulada.length = 0;
 }
+/** O provedor simulado passa a falhar só para estes endereços (para testes). */
+export function simularFalhaPara(...destinatarios: string[]) {
+  falhasSimuladas.clear();
+  for (const d of destinatarios) falhasSimuladas.add(d);
+}
 
 const provedorSimulado: ProvedorEmail = {
   codigo: "SIMULADO",
   async enviar(mensagem) {
+    if (falhasSimuladas.has(mensagem.para)) throw new Error("Falha simulada");
     caixaSimulada.push(mensagem);
     if (caixaSimulada.length > 200) caixaSimulada.shift();
     if (process.env.PDV_EMAIL_SIMULADO_ARQUIVO === "false") return;

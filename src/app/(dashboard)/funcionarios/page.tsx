@@ -17,7 +17,7 @@ type Funcionario = {
   situacao: "ATIVO" | "BLOQUEADO" | "BLOQUEADO_PLATAFORMA";
   linkPendente: { finalidade: "CONVITE" | "REDEFINICAO"; expiraEm: string; expirado: boolean } | null;
   sessoesAtivas: number;
-  compartilhado: boolean;
+  gerenciadoPelaPlataforma: boolean;
   voce: boolean;
   criadoEm: string;
 };
@@ -104,11 +104,11 @@ export default function FuncionariosPage() {
   const [novo, setNovo] = useState<{ nome: string; login: string; cargo: Cargo } | null>(null);
   const [edicao, setEdicao] = useState<{ alvo: Funcionario; nome: string; cargo: Cargo } | null>(null);
   const [confirmacao, setConfirmacao] = useState<{ alvo: Funcionario; acao: Acao } | null>(null);
-  const [linkGerado, setLinkGerado] = useState<{ nome: string; link: LinkEntregue } | null>(null);
+  const [linkGerado, setLinkGerado] = useState<{ nome: string; login: string; link: LinkEntregue } | null>(null);
 
   const lista = useQuery({
     queryKey: ["funcionarios"],
-    queryFn: () => api<{ funcionarios: Funcionario[] }>("/api/funcionarios"),
+    queryFn: () => api<{ funcionarios: Funcionario[]; codigoLogin: string }>("/api/funcionarios"),
     enabled: session?.cargo === "ADMINISTRADOR",
   });
   const atualizar = () => void client.invalidateQueries({ queryKey: ["funcionarios"] });
@@ -121,7 +121,7 @@ export default function FuncionariosPage() {
       }),
     onSuccess: (r) => {
       setNovo(null);
-      setLinkGerado({ nome: r.funcionario.nome, link: r.link });
+      setLinkGerado({ nome: r.funcionario.nome, login: r.funcionario.login, link: r.link });
       atualizar();
     },
   });
@@ -152,7 +152,7 @@ export default function FuncionariosPage() {
       ),
     onSuccess: (r, { alvo, acao }) => {
       setConfirmacao(null);
-      if (acao === "link-senha" && r.link) setLinkGerado({ nome: alvo.nome, link: r.link });
+      if (acao === "link-senha" && r.link) setLinkGerado({ nome: alvo.nome, login: alvo.login, link: r.link });
       else
         toast.push(
           "success",
@@ -260,7 +260,7 @@ export default function FuncionariosPage() {
                           ? ` · ${f.linkPendente.finalidade === "CONVITE" ? "Convite" : "Link de senha"} expirado`
                           : ` · ${f.linkPendente.finalidade === "CONVITE" ? "Convite pendente" : "Link de senha pendente"} até ${formatDateTime(f.linkPendente.expiraEm)}`
                         : ""}
-                      {f.compartilhado ? " · também acessa outra empresa" : ""}
+                      {f.gerenciadoPelaPlataforma ? " · gerenciado pela plataforma" : ""}
                     </p>
                   </div>
                   <div className="flex flex-wrap gap-2">
@@ -289,7 +289,7 @@ export default function FuncionariosPage() {
                         <LogOut className="h-3.5 w-3.5" aria-hidden /> {f.voce ? "Sair dos outros aparelhos" : "Encerrar sessões"}
                       </button>
                     ) : null}
-                    {!f.voce && f.situacao === "ATIVO" && !f.compartilhado ? (
+                    {!f.voce && f.situacao === "ATIVO" && !f.gerenciadoPelaPlataforma ? (
                       <button type="button" className={botaoLinha} disabled={ocupado} onClick={() => setConfirmacao({ alvo: f, acao: "link-senha" })}>
                         <KeyRound className="h-3.5 w-3.5" aria-hidden /> Link de senha
                       </button>
@@ -316,20 +316,25 @@ export default function FuncionariosPage() {
               <input id="novo-nome" required maxLength={120} value={novo.nome} onChange={(e) => setNovo({ ...novo, nome: e.target.value })} className={campo} />
             </div>
             <div>
-              <label htmlFor="novo-login" className={rotulo}>Login (e-mail ou usuário)</label>
+              <label htmlFor="novo-login" className={rotulo}>Usuário</label>
               <input
                 id="novo-login"
                 required
                 minLength={3}
-                maxLength={254}
+                maxLength={60}
                 autoComplete="off"
+                autoCapitalize="none"
                 value={novo.login}
                 onChange={(e) => setNovo({ ...novo, login: e.target.value })}
                 className={campo}
                 aria-describedby="novo-login-ajuda"
               />
               <p id="novo-login-ajuda" className="mt-1 text-xs text-zinc-500">
-                Com um e-mail, o funcionário pode recuperar a senha sozinho. Sem espaços; letras, números, ponto, hífen, @ ou +.
+                O funcionário entra com{" "}
+                <strong className="font-medium">
+                  {novo.login.trim().toLowerCase() || "usuario"}.{lista.data?.codigoLogin ?? "código da loja"}
+                </strong>
+                . Use letras sem acento, números, ponto ou hífen. Se ele esquecer a senha, gere um link por esta tela.
               </p>
             </div>
             <SeletorCargo valor={novo.cargo} mudar={(cargo) => setNovo({ ...novo, cargo })} />
@@ -371,13 +376,13 @@ export default function FuncionariosPage() {
                 id="editar-nome"
                 required
                 maxLength={120}
-                disabled={edicao.alvo.compartilhado}
+                disabled={edicao.alvo.gerenciadoPelaPlataforma}
                 value={edicao.nome}
                 onChange={(e) => setEdicao({ ...edicao, nome: e.target.value })}
                 className={campo}
               />
-              {edicao.alvo.compartilhado ? (
-                <p className="mt-1 text-xs text-zinc-500">Este funcionário também acessa outra empresa; o nome só muda pela plataforma.</p>
+              {edicao.alvo.gerenciadoPelaPlataforma ? (
+                <p className="mt-1 text-xs text-zinc-500">Esta conta é gerenciada pela plataforma; o nome só muda pelo suporte.</p>
               ) : null}
             </div>
             <SeletorCargo valor={edicao.cargo} mudar={(cargo) => setEdicao({ ...edicao, cargo })} desabilitado={edicao.alvo.voce} />
@@ -451,13 +456,13 @@ export default function FuncionariosPage() {
       </Modal>
 
       <Modal open={linkGerado !== null} title="Link de acesso" onClose={() => setLinkGerado(null)}>
-        {linkGerado ? <LinkParaEntregar nome={linkGerado.nome} link={linkGerado.link} fechar={() => setLinkGerado(null)} /> : null}
+        {linkGerado ? <LinkParaEntregar nome={linkGerado.nome} login={linkGerado.login} link={linkGerado.link} fechar={() => setLinkGerado(null)} /> : null}
       </Modal>
     </div>
   );
 }
 
-function LinkParaEntregar({ nome, link, fechar }: { nome: string; link: LinkEntregue; fechar: () => void }) {
+function LinkParaEntregar({ nome, login, link, fechar }: { nome: string; login: string; link: LinkEntregue; fechar: () => void }) {
   const toast = useToast();
   const endereco = `${window.location.origin}${link.caminho}`;
   async function copiar() {
@@ -475,6 +480,9 @@ function LinkParaEntregar({ nome, link, fechar }: { nome: string; link: LinkEntr
           ? `Envie este convite a ${nome} para criar a senha de acesso.`
           : `Envie este link a ${nome} para definir uma senha nova.`}{" "}
         Ele vale até <strong>{formatDateTime(link.expiraEm)}</strong> e só pode ser usado uma vez.
+      </p>
+      <p>
+        Login para entrar no PDV: <strong className="break-all font-mono">{login}</strong>
       </p>
       {link.emailEnviado ? (
         <p className="rounded-xl bg-emerald-50 px-3 py-2 text-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-100">

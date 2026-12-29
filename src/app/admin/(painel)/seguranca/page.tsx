@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Copy, Download, KeyRound, ShieldCheck } from "lucide-react";
 import { useToast } from "@/contexts/toast-context";
+import { QrCode } from "@/components/qr-code";
 import {
   adminApi,
   botaoPrimario,
@@ -203,11 +204,13 @@ export default function SegurancaPage() {
             >
               <ol className="list-decimal space-y-2 pl-5 text-sm">
                 <li>
-                  No aplicativo, adicione uma conta digitando a chave abaixo (tipo: baseada em tempo).{" "}
+                  No aplicativo, adicione uma conta e leia o QR Code. Se não puder ler, digite a chave abaixo (tipo: baseada
+                  em tempo).{" "}
                   <a href={cadastro.uri} className="font-medium underline">Abrir no aplicativo deste aparelho</a>
                 </li>
                 <li>Digite o código de 6 dígitos que o aplicativo mostrar.</li>
               </ol>
+              <QrCode texto={cadastro.uri} titulo="QR Code do autenticador" />
               <p className="break-all rounded-xl bg-zinc-100 px-3 py-2 font-mono text-sm tracking-wider dark:bg-zinc-900" aria-label="Chave do autenticador">
                 {cadastro.segredo.match(/.{1,4}/g)?.join(" ")}
               </p>

@@ -6,7 +6,7 @@ import type { Prisma } from "@prisma/client";
 import { coreDb } from "@/lib/db-core";
 import { AccessError } from "@/lib/tenant-context";
 import { registrarAuditoria, type Ator } from "@/lib/plataforma/auditoria";
-import { configLicencaAtual, lerConfigLicenca } from "@/lib/plataforma/configuracao";
+import { lerConfigLicenca } from "@/lib/plataforma/configuracao";
 import {
   avaliarLicenca,
   calcularRenovacao,
@@ -33,7 +33,7 @@ export async function situacaoLicencaEmpresa(
 ): Promise<SituacaoLicenca> {
   const [licenca, config] = await Promise.all([
     licencaAtual(coreDb, empresaId),
-    configLicencaAtual(),
+    lerConfigLicenca(),
   ]);
   return avaliarLicenca(
     licenca && { ...licenca, planoNome: licenca.plano.nome },

@@ -62,6 +62,7 @@ test("painel da plataforma: separado das lojas e licença aplicada no servidor",
     expect(pendente.status()).toBe(403);
     expect((await pendente.json()).codigo).toBe("SEGUNDO_FATOR_PENDENTE");
     await admin.getByRole("button", { name: "Configurar aplicativo autenticador" }).click();
+    await expect(admin.getByRole("img", { name: "QR Code do autenticador" })).toBeVisible();
     const segredo = deBase32(((await admin.getByLabel("Chave do autenticador").textContent()) ?? "").replace(/\s/g, ""));
     await admin.getByLabel("Código do aplicativo").fill(codigoTotp(segredo, passoDe(Date.now())));
     await admin.getByRole("button", { name: "Ativar", exact: true }).click();

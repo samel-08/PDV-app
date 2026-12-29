@@ -3,7 +3,7 @@ import { z } from "zod";
 import { coreDb } from "@/lib/db-core";
 import { AccessError } from "@/lib/tenant-context";
 import { registrarAuditoria, type Ator } from "@/lib/plataforma/auditoria";
-import { configLicencaAtual } from "@/lib/plataforma/configuracao";
+import { lerConfigLicenca } from "@/lib/plataforma/configuracao";
 import {
   avaliarLicenca,
   DIA_MS,
@@ -61,7 +61,7 @@ function ultimaLicenca() {
 }
 
 export async function listarEmpresas(agora = new Date()) {
-  const config = await configLicencaAtual();
+  const config = await lerConfigLicenca();
   const empresas = await coreDb.empresa.findMany({
     orderBy: { nome: "asc" },
     include: {
@@ -142,7 +142,7 @@ export async function detalharEmpresa(id: string, agora = new Date()) {
     situacao: avaliarLicenca(
       licenca && { ...licenca, planoNome: licenca.plano.nome },
       agora,
-      await configLicencaAtual(),
+      await lerConfigLicenca(),
     ),
     usuarios: empresa.usuarios.map((v) => ({ ...v.usuario, cargo: v.cargo, vinculoAtivo: v.ativo })),
     cobrancas: empresa.cobrancas.map((c) => ({

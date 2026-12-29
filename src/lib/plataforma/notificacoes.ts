@@ -8,8 +8,8 @@
  * não duplica: o índice único decide e a duplicata é ignorada.
  */
 import { coreDb } from "@/lib/db-core";
-import { enviarEmail, pareceEmail, provedorEmail } from "@/lib/email";
-import { configLicencaAtual } from "@/lib/plataforma/configuracao";
+import { enviarEmail, pareceEmail, provedorEmail, type MensagemEmail } from "@/lib/email";
+import { lerConfigLicenca } from "@/lib/plataforma/configuracao";
 import { avisoDeVencimento, DIA_MS, periodoDaLicenca } from "@/lib/plataforma/licenca-regras";
 import { licencaAtual } from "@/lib/plataforma/licencas";
 
@@ -17,9 +17,11 @@ const PREFIXO = "LICENCA_";
 export const MAX_TENTATIVAS_EMAIL = 5;
 /** Avisos mais antigos que isto não vão mais por e-mail (a situação já mudou). */
 const JANELA_EMAIL_MS = 7 * DIA_MS;
+/** Depois disto, o envio de um processo que morreu no meio pode ser refeito. */
+const RESERVA_MS = 10 * 60_000;
 
 export async function gerarAvisosDaEmpresa(empresaId: string, agora = new Date()) {
-  const [licenca, config] = await Promise.all([licencaAtual(coreDb, empresaId), configLicencaAtual()]);
+  const [licenca, config] = await Promise.all([licencaAtual(coreDb, empresaId), lerConfigLicenca()]);
   const periodo = licenca ? periodoDaLicenca(licenca) : null;
   // A renovação muda o período: avisos pendentes do período anterior se resolvem.
   await coreDb.notificacaoEmpresa.updateMany({
@@ -68,10 +70,59 @@ function textoDoEmail(
 }
 
 /**
- * Envia os avisos ainda não lidos e não enviados aos administradores da
- * empresa (logins que são e-mail) e ao e-mail cadastrado da empresa. Cada
- * tentativa é reservada antes do envio: duas execuções simultâneas não mandam
- * o mesmo aviso duas vezes. Sem provedor configurado, nada é enviado.
+ * Envio individual: um registro por aviso e destinatário. Só envia quem reserva
+ * o registro, e quem já recebeu nunca recebe de novo, mesmo que outro
+ * destinatário do mesmo aviso tenha falhado. A reserva vence, para que a queda
+ * de um processo não bloqueie o envio; o id do registro segue como chave de
+ * idempotência para o provedor descartar a repetição nesse caso.
+ */
+async function enviarParaDestinatario(
+  notificacaoId: string,
+  destinatario: string,
+  mensagem: Pick<MensagemEmail, "assunto" | "texto">,
+): Promise<"ENVIADO" | "JA_ENVIADO" | "OCUPADO" | "FALHOU"> {
+  const onde = { notificacaoId_destinatario: { notificacaoId, destinatario } };
+  let envio = await coreDb.envioNotificacao.findUnique({ where: onde });
+  if (!envio)
+    try {
+      envio = await coreDb.envioNotificacao.create({ data: { notificacaoId, destinatario } });
+    } catch (error) {
+      if ((error as { code?: string }).code !== "P2002") throw error;
+      envio = await coreDb.envioNotificacao.findUniqueOrThrow({ where: onde });
+    }
+  if (envio.enviadoEm) return "JA_ENVIADO";
+  const inicio = new Date();
+  const reservadoAte = new Date(inicio.getTime() + RESERVA_MS);
+  const { count } = await coreDb.envioNotificacao.updateMany({
+    where: {
+      id: envio.id,
+      enviadoEm: null,
+      tentativas: envio.tentativas,
+      OR: [{ reservadoAte: null }, { reservadoAte: { lt: inicio } }],
+    },
+    data: { reservadoAte, tentativas: { increment: 1 } },
+  });
+  if (count !== 1) return "OCUPADO";
+  const ok = await enviarEmail({
+    ...mensagem,
+    para: destinatario,
+    categoria: "assinatura",
+    chaveIdempotencia: `aviso-${envio.id}`,
+  });
+  await coreDb.envioNotificacao.updateMany({
+    where: { id: envio.id, enviadoEm: null },
+    data: ok
+      ? { enviadoEm: new Date(), reservadoAte: null, ultimoErro: null }
+      : { reservadoAte: null, ultimoErro: "FALHA_PROVEDOR" },
+  });
+  return ok ? "ENVIADO" : "FALHOU";
+}
+
+/**
+ * Envia os avisos ainda não lidos aos administradores da empresa (logins que
+ * são e-mail) e ao e-mail cadastrado da empresa. Cada rodada do aviso é
+ * reservada antes do envio, com limite de tentativas; o controle de quem já
+ * recebeu é por destinatário. Sem provedor configurado, nada é enviado.
  */
 export async function enviarAvisosPendentes(
   agora = new Date(),
@@ -116,16 +167,15 @@ export async function enviarAvisosPendentes(
           .filter(pareceEmail),
       ),
     ];
+    const mensagem = {
+      assunto: `PDV Comércio: ${aviso.titulo}`,
+      texto: textoDoEmail(aviso, aviso.empresa.nome, origemLinks),
+    };
     let entregue = destinatarios.length > 0;
     for (const para of destinatarios) {
-      const ok = await enviarEmail({
-        para,
-        categoria: "assinatura",
-        assunto: `PDV Comércio: ${aviso.titulo}`,
-        texto: textoDoEmail(aviso, aviso.empresa.nome, origemLinks),
-      });
-      if (ok) emailsEnviados++;
-      entregue &&= ok;
+      const resultado = await enviarParaDestinatario(aviso.id, para, mensagem);
+      if (resultado === "ENVIADO") emailsEnviados++;
+      entregue &&= resultado === "ENVIADO" || resultado === "JA_ENVIADO";
     }
     if (entregue)
       await coreDb.notificacaoEmpresa.update({ where: { id: aviso.id }, data: { emailEnviadoEm: new Date() } });
@@ -139,7 +189,7 @@ export async function enviarAvisosPendentes(
  * com vencimento próximo ou passado e envia os e-mails pendentes.
  */
 export async function processarAvisos(agora = new Date()) {
-  const config = await configLicencaAtual();
+  const config = await lerConfigLicenca();
   const limite = new Date(agora.getTime() + (config.avisoDias + 1) * DIA_MS);
   const empresas = await coreDb.empresa.findMany({
     where: { status: "ATIVA", licencas: { some: { expiraEm: { lte: limite } } } },
