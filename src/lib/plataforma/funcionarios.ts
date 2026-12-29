@@ -26,13 +26,14 @@
  *   que pode abrir outra loja;
  * - cada alteração grava auditoria na mesma transação.
  */
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import type { Prisma } from "@prisma/client";
 import { coreDb } from "@/lib/db-core";
 import { enviarEmail, pareceEmail, provedorEmail } from "@/lib/email";
 import { hashPassword, verifyPassword } from "@/lib/password";
 import { registrarAuditoria, type Ator } from "@/lib/plataforma/auditoria";
 import { LIMITES, registrarTentativa } from "@/lib/plataforma/limites";
+import { codigoDeLogin, loginDaLoja, TAMANHOS_CODIGO } from "@/lib/plataforma/login-loja";
 import {
   emitirToken,
   linkDeSenha,
@@ -43,6 +44,7 @@ import {
 import { AccessError, CARGOS, type Cargo, type TenantContext } from "@/lib/tenant-context";
 
 export { CARGOS };
+export { codigoDeLogin } from "@/lib/plataforma/login-loja";
 export { origemDosLinks } from "@/lib/plataforma/senha-tokens";
 
 export type ContextoFuncionarios = Pick<TenantContext, "usuarioId" | "empresaId" | "cargo" | "sessaoId"> & {
@@ -56,7 +58,7 @@ export type Funcionario = {
   login: string;
   cargo: Cargo;
   situacao: "ATIVO" | "BLOQUEADO" | "BLOQUEADO_PLATAFORMA";
-  /** Convite ou link de senha ainda não usado (pode já ter expirado). */
+  /** Convite ou link ainda não usado (pode já ter expirado). Sempre null numa conta da plataforma. */
   linkPendente: { finalidade: FinalidadeToken; expiraEm: Date; expirado: boolean } | null;
   sessoesAtivas: number;
   /** Login não criado por esta loja: nome fixo e link de senha só por e-mail. */
@@ -73,31 +75,8 @@ export type LinkEntregue = {
   emailEnviado: boolean;
 };
 
-/** Tamanhos de código em uso; os maiores só entram em caso de coincidência. */
-const TAMANHOS_CODIGO = [6, 12, 24];
 const USUARIO = /^[a-z0-9][a-z0-9._-]{2,59}$/;
 const ORDEM_CARGO: Record<Cargo, number> = { ADMINISTRADOR: 0, GERENTE: 1, CAIXA: 2 };
-
-/** Código curto e fixo da empresa que completa os logins criados pela loja. */
-export function codigoDeLogin(empresaId: string, tamanho = 6) {
-  const alfabeto = "abcdefghjkmnpqrstuvwxyz23456789";
-  const bytes = createHash("sha256").update(`pdv-login:${empresaId}`).digest();
-  return Array.from(bytes.subarray(0, tamanho), (b) => alfabeto[b % alfabeto.length]).join("");
-}
-
-/** O login foi criado por esta loja? Depende só do texto do login e do id da loja. */
-export function loginDaLoja(login: string, empresaId: string) {
-  return TAMANHOS_CODIGO.some((tamanho) => login.endsWith(`.${codigoDeLogin(empresaId, tamanho)}`));
-}
-
-/**
- * Vínculos que um login pode abrir. O login criado por uma loja só abre aquela
- * loja: quem o administra (nome, senha) não ganha acesso a nenhuma outra.
- */
-export function vinculosDoLogin<T extends { empresaId: string }>(login: string, vinculos: T[]): T[] {
-  const daLoja = vinculos.filter((v) => loginDaLoja(login, v.empresaId));
-  return daLoja.length ? daLoja : vinculos;
-}
 
 function normalizarUsuario(login: string, empresaId: string) {
   const valor = login.trim().toLowerCase();
@@ -194,22 +173,6 @@ async function carregarAlvo(tx: Prisma.TransactionClient, empresaId: string, vin
   return { ...alvo, daLoja: loginDaLoja(alvo.usuario.email, empresaId) };
 }
 
-/** Quem tem acesso ativo a esta empresa. */
-async function equipeAtiva(db: Pick<Prisma.TransactionClient, "usuarioEmpresa">, empresaId: string) {
-  const vinculos = await db.usuarioEmpresa.findMany({
-    where: { empresaId, ativo: true },
-    select: { usuarioId: true },
-  });
-  return vinculos.map((v) => v.usuarioId);
-}
-
-/**
- * Links de senha que esta loja pode conhecer. Num login pessoal, só os gerados
- * por alguém da equipe: um link pedido em outra loja não aparece nem é alterado.
- */
-const linksVisiveis = (daLoja: boolean, equipe: string[]) =>
-  daLoja ? {} : { criadoPor: { in: equipe } };
-
 /** Defesa em profundidade: além de quem age, existe outro administrador ativo? */
 async function garantirOutroAdministrador(
   tx: Prisma.TransactionClient,
@@ -253,8 +216,28 @@ async function encerrarSessoesDe(
   return count;
 }
 
+/**
+ * Quem deixa de administrar a loja pode ter guardado links de senha gerados para
+ * outros funcionários dela. Eles deixam de valer junto com o acesso.
+ */
+async function expirarLinksGeradosPor(
+  tx: Prisma.TransactionClient,
+  usuarioId: string,
+  empresaId: string,
+  agora: Date,
+) {
+  await tx.tokenRedefinicaoSenha.updateMany({
+    where: {
+      criadoPor: usuarioId,
+      usadoEm: null,
+      expiraEm: { gt: agora },
+      usuario: { empresas: { some: { empresaId } } },
+    },
+    data: { expiraEm: agora },
+  });
+}
+
 async function listar(ctx: ContextoFuncionarios, vinculoId?: string, agora = new Date()) {
-  const equipe = await equipeAtiva(coreDb, ctx.empresaId);
   const vinculos = await coreDb.usuarioEmpresa.findMany({
     where: { empresaId: ctx.empresaId, usuario: { roleGlobal: null }, ...(vinculoId ? { id: vinculoId } : {}) },
     select: {
@@ -272,7 +255,7 @@ async function listar(ctx: ContextoFuncionarios, vinculoId?: string, agora = new
             where: { usadoEm: null },
             orderBy: { criadoEm: "desc" },
             take: 1,
-            select: { finalidade: true, expiraEm: true, criadoPor: true },
+            select: { finalidade: true, expiraEm: true },
           },
         },
       },
@@ -291,7 +274,8 @@ async function listar(ctx: ContextoFuncionarios, vinculoId?: string, agora = new
   const porUsuario = new Map(sessoes.map((s) => [s.usuarioId, s._count._all]));
   const lista: Funcionario[] = vinculos.map((v) => {
     const daLoja = loginDaLoja(v.usuario.email, ctx.empresaId);
-    const token = v.usuario.tokensSenha.find((t) => daLoja || equipe.includes(t.criadoPor ?? ""));
+    // Numa conta da plataforma, o link pode ter vindo de outra loja ou da própria pessoa.
+    const token = daLoja ? v.usuario.tokensSenha[0] : undefined;
     return {
       id: v.id,
       nome: v.usuario.nome,
@@ -439,6 +423,7 @@ export async function alterarFuncionario(
         await garantirOutroAdministrador(tx, ctx.empresaId, alvo.id);
       await tx.usuarioEmpresa.update({ where: { id: alvo.id }, data: { cargo: cargoNovo } });
       sessoesEncerradas = await encerrarSessoesDe(tx, alvo.usuarioId, ctx.empresaId, agora);
+      if (alvo.cargo === "ADMINISTRADOR") await expirarLinksGeradosPor(tx, alvo.usuarioId, ctx.empresaId, agora);
       depois.cargo = cargoNovo;
     }
     if (nomeNovo !== undefined && nomeNovo !== alvo.usuario.nome) {
@@ -480,18 +465,15 @@ export async function bloquearFuncionario(
     if (alvo.cargo === "ADMINISTRADOR") await garantirOutroAdministrador(tx, ctx.empresaId, alvo.id);
     await tx.usuarioEmpresa.update({ where: { id: alvo.id }, data: { ativo: false } });
     const sessoesEncerradas = await encerrarSessoesDe(tx, alvo.usuarioId, ctx.empresaId, agora);
-    // Os links pendentes desta loja deixam de valer, tenha a pessoa outro acesso
-    // ou não. O registro fica (expirado) para a tela indicar o convite pendente.
-    const equipe = await equipeAtiva(tx, ctx.empresaId);
-    await tx.tokenRedefinicaoSenha.updateMany({
-      where: {
-        usuarioId: alvo.usuarioId,
-        usadoEm: null,
-        expiraEm: { gt: agora },
-        ...linksVisiveis(alvo.daLoja, equipe),
-      },
-      data: { expiraEm: agora },
-    });
+    await expirarLinksGeradosPor(tx, alvo.usuarioId, ctx.empresaId, agora);
+    // Os links pendentes de um login da loja deixam de valer. O registro fica
+    // (expirado) para a tela indicar o convite pendente. Os de uma conta da
+    // plataforma foram para o e-mail da pessoa e não abrem esta loja.
+    if (alvo.daLoja)
+      await tx.tokenRedefinicaoSenha.updateMany({
+        where: { usuarioId: alvo.usuarioId, usadoEm: null, expiraEm: { gt: agora } },
+        data: { expiraEm: agora },
+      });
     await registrarAuditoria(tx, ator(ctx), {
       acao: "FUNCIONARIO_BLOQUEADO",
       empresaId: ctx.empresaId,
@@ -568,6 +550,10 @@ export async function gerarLinkSenha(
   vinculoId: string,
   base: string | null,
 ) {
+  // Por loja e vínculo: nada feito em outra loja conta aqui.
+  const limite = await registrarTentativa(LIMITES.gerarLinkSenha(ctx.empresaId, vinculoId));
+  if (limite.bloqueado)
+    throw new AccessError("Muitos links para este funcionário. Aguarde alguns minutos.", 429);
   const emitido = await coreDb.$transaction(async (tx) => {
     await travarEmpresa(tx, ctx.empresaId);
     await confirmarAdministrador(tx, ctx);
@@ -587,19 +573,21 @@ export async function gerarLinkSenha(
         "CONTA_DA_PLATAFORMA",
       );
     // Convite ainda não aceito continua sendo convite (nova validade completa).
-    const equipe = await equipeAtiva(tx, ctx.empresaId);
-    const ultimo = await tx.tokenRedefinicaoSenha.findFirst({
-      where: { usuarioId: alvo.usuarioId, ...linksVisiveis(alvo.daLoja, equipe) },
-      orderBy: { criadoEm: "desc" },
-      select: { finalidade: true, usadoEm: true },
-    });
+    const ultimo = alvo.daLoja
+      ? await tx.tokenRedefinicaoSenha.findFirst({
+          where: { usuarioId: alvo.usuarioId },
+          orderBy: { criadoEm: "desc" },
+          select: { finalidade: true, usadoEm: true },
+        })
+      : null;
     const finalidade: FinalidadeToken =
       ultimo?.finalidade === "CONVITE" && !ultimo.usadoEm ? "CONVITE" : "REDEFINICAO";
     const token = await emitirToken(tx, {
       usuarioId: alvo.usuarioId,
       finalidade,
       validadeMs: finalidade === "CONVITE" ? VALIDADE_LINK.convite : VALIDADE_LINK.administrador,
-      criadoPor: ctx.usuarioId,
+      // Sem autor quando vai só para o e-mail: nenhum administrador o conheceu.
+      criadoPor: alvo.daLoja ? ctx.usuarioId : null,
     });
     await registrarAuditoria(tx, ator(ctx), {
       acao: "SENHA_LINK_GERADO",

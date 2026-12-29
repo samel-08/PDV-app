@@ -11,7 +11,7 @@ import {
 } from "@/lib/auth-session";
 import { assertOrigin } from "@/lib/tenant-route";
 import { ipCliente } from "@/lib/ip-cliente";
-import { vinculosDoLogin } from "@/lib/plataforma/funcionarios";
+import { vinculosDoLogin } from "@/lib/plataforma/login-loja";
 import { LIMITES, registrarTentativa } from "@/lib/plataforma/limites";
 import { AccessError, CARGOS, type Cargo } from "@/lib/tenant-context";
 
@@ -52,11 +52,15 @@ export async function POST(req: Request) {
       body.senha,
       user?.senhaHash ?? (await dummyHash),
     );
+    // Mais de um acesso ativo ainda não tem escolha de empresa. A resposta é a de
+    // qualquer recusa, para não revelar os vínculos; o motivo fica só no servidor.
+    if (correct && user && acessos.length > 1)
+      console.warn("Login recusado: conta com mais de um acesso ativo", user.id);
     if (
       !correct ||
       !user ||
       user.status !== "ATIVO" ||
-      acessos.length === 0 ||
+      acessos.length !== 1 ||
       !CARGOS.includes(acessos[0].cargo as Cargo)
     ) {
       return NextResponse.json(
@@ -64,14 +68,6 @@ export async function POST(req: Request) {
         { status: 401, headers: { "Cache-Control": "no-store" } },
       );
     }
-    if (acessos.length !== 1)
-      return NextResponse.json(
-        {
-          error:
-            "Esta conta exige seleção de empresa, ainda não disponível. Contate o administrador.",
-        },
-        { status: 409 },
-      );
     const company = acessos[0];
     const sessaoId = randomUUID();
     const token = await createSessionJwt({

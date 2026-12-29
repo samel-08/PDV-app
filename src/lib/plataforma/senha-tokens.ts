@@ -7,7 +7,7 @@
  * expirado"): dois envios simultâneos do mesmo link não valem duas vezes. Depois
  * da troca, todas as sessões do usuário são encerradas.
  *
- * Contas da plataforma (SUPER_ADMIN) não usam estes links: a senha delas é
+ * Contas do painel (SUPER_ADMIN) não usam estes links: a senha delas é
  * redefinida pelo terminal (npm run admin:create).
  */
 import { createHash, randomBytes } from "node:crypto";
@@ -15,8 +15,9 @@ import type { Prisma } from "@prisma/client";
 import { coreDb } from "@/lib/db-core";
 import { pareceEmail, provedorEmail, type MensagemEmail } from "@/lib/email";
 import { hashPassword } from "@/lib/password";
-import { registrarAuditoria } from "@/lib/plataforma/auditoria";
+import { registrarAuditoria, SISTEMA } from "@/lib/plataforma/auditoria";
 import { chaveLimite } from "@/lib/plataforma/limites";
+import { loginDaLoja, vinculosDoLogin } from "@/lib/plataforma/login-loja";
 import { AccessError, CARGOS, type Cargo } from "@/lib/tenant-context";
 
 export type FinalidadeToken = "REDEFINICAO" | "CONVITE";
@@ -28,7 +29,12 @@ export const VALIDADE_LINK = {
   administrador: 24 * 3_600_000,
   /** Convite de primeiro acesso de um funcionário novo. */
   convite: 72 * 3_600_000,
+  /** Link emitido pela plataforma no terminal, entregue na hora à pessoa. */
+  terminal: 60 * 60_000,
 } as const;
+
+/** Autor dos links emitidos pelo terminal; não é o id de nenhum usuário. */
+const TERMINAL = "TERMINAL";
 
 const FORMATO_TOKEN = /^[A-Za-z0-9_-]{43}$/;
 
@@ -96,10 +102,36 @@ export async function emitirToken(
 }
 
 type UsuarioDoToken = {
+  email: string;
   status: string;
   roleGlobal: string | null;
   empresas: { empresaId: string; cargo: string }[];
 };
+/**
+ * Um administrador pode ter guardado o link que gerou. Por isso ele só vale se for
+ * de um login da loja e se quem o gerou ainda administra essa loja. Versões antigas
+ * também mostravam links de contas da plataforma: esses não valem mais.
+ */
+async function autorPermitido(
+  db: Pick<Prisma.TransactionClient, "usuarioEmpresa">,
+  { criadoPor, usuario }: { criadoPor: string | null; usuario: UsuarioDoToken },
+) {
+  if (!criadoPor || criadoPor === TERMINAL) return true;
+  const loja = usuario.empresas.find((v) => loginDaLoja(usuario.email, v.empresaId));
+  if (!loja) return false;
+  const autor = await db.usuarioEmpresa.findFirst({
+    where: {
+      usuarioId: criadoPor,
+      empresaId: loja.empresaId,
+      ativo: true,
+      cargo: "ADMINISTRADOR",
+      usuario: { status: "ATIVO" },
+    },
+    select: { id: true },
+  });
+  return autor !== null;
+}
+
 function utilizavel(
   registro: { usadoEm: Date | null; expiraEm: Date; finalidade: string; usuario: UsuarioDoToken },
   agora: Date,
@@ -132,7 +164,7 @@ export async function consultarToken(token: string, agora = new Date()) {
     where: { tokenHash: hashToken(token) },
     include: usuarioComVinculos,
   });
-  if (!registro || !utilizavel(registro, agora)) return null;
+  if (!registro || !utilizavel(registro, agora) || !(await autorPermitido(coreDb, registro))) return null;
   return {
     finalidade: registro.finalidade as FinalidadeToken,
     login: registro.usuario.email,
@@ -158,7 +190,7 @@ export async function redefinirComToken(
       where: { tokenHash: hashToken(entrada.token) },
       include: usuarioComVinculos,
     });
-    if (!registro || !utilizavel(registro, agora)) throw linkInvalido();
+    if (!registro || !utilizavel(registro, agora) || !(await autorPermitido(tx, registro))) throw linkInvalido();
     validarNovaSenha(entrada.senha, registro.usuario.email);
     const { count } = await tx.tokenRedefinicaoSenha.updateMany({
       where: { id: registro.id, usadoEm: null, expiraEm: { gt: agora } },
@@ -167,10 +199,9 @@ export async function redefinirComToken(
     if (count !== 1) throw linkInvalido();
     const usuarioId = registro.usuarioId;
     await tx.usuario.update({ where: { id: usuarioId }, data: { senhaHash } });
-    const sessoes = await tx.sessaoUsuario.updateMany({
-      where: { usuarioId, revogadaEm: null, expiraEm: { gt: agora } },
-      data: { revogadaEm: agora },
-    });
+    const abertas = { usuarioId, revogadaEm: null, expiraEm: { gt: agora } };
+    const sessoes = await tx.sessaoUsuario.findMany({ where: abertas, select: { empresaId: true } });
+    await tx.sessaoUsuario.updateMany({ where: abertas, data: { revogadaEm: agora } });
     await tx.sessaoAdmin.updateMany({
       where: { usuarioId, revogadaEm: null, expiraEm: { gt: agora } },
       data: { revogadaEm: agora },
@@ -182,6 +213,7 @@ export async function redefinirComToken(
       where: { id: { in: chavesDeLogin(registro.usuario.email) } },
     });
     const acao = registro.finalidade === "CONVITE" ? "CONVITE_ACEITO" : "SENHA_REDEFINIDA";
+    const via = !registro.criadoPor ? "e-mail" : registro.criadoPor === TERMINAL ? "terminal" : "link do administrador";
     for (const vinculo of registro.usuario.empresas)
       await registrarAuditoria(
         tx,
@@ -195,7 +227,8 @@ export async function redefinirComToken(
           empresaId: vinculo.empresaId,
           entidade: "Usuario",
           entidadeId: usuarioId,
-          detalhes: { via: registro.criadoPor ? "link do administrador" : "e-mail", sessoesEncerradas: sessoes.count },
+          // Só as desta empresa: o registro dela não indica acesso a outra.
+          detalhes: { via, sessoesEncerradas: sessoes.filter((s) => s.empresaId === vinculo.empresaId).length },
         },
       );
     return { finalidade: registro.finalidade as FinalidadeToken, login: registro.usuario.email };
@@ -253,4 +286,103 @@ export async function solicitarRedefinicao(
       "O link só pode ser usado uma vez. Se você não pediu a troca, ignore esta mensagem: sua senha atual continua valendo.",
     ].join("\n"),
   };
+}
+
+const contaComEmpresas = {
+  empresas: {
+    include: { empresa: { select: { nome: true, status: true } } },
+    orderBy: { createdAt: "asc" },
+  },
+} as const;
+type ContaComEmpresas = Prisma.UsuarioGetPayload<{ include: typeof contaComEmpresas }>;
+
+const vinculoAtivo = (v: ContaComEmpresas["empresas"][number]) => v.ativo && v.empresa.status === "ATIVA";
+
+/** Acessos que o login abre hoje; mais de um faz a entrada ser recusada. */
+const acessosAtivos = (usuario: ContaComEmpresas) =>
+  vinculosDoLogin(usuario.email, usuario.empresas).filter(vinculoAtivo);
+
+/** Mesmas condições que o link exige ao ser usado; aqui, com o motivo. */
+function impedimentoDaConta(usuario: ContaComEmpresas) {
+  if (usuario.roleGlobal)
+    return "Conta do painel da plataforma: use npm run admin:create com ADMIN_RESET_EXISTING=true.";
+  if (usuario.status !== "ATIVO") return "Conta bloqueada. Um link de senha não a desbloqueia.";
+  if (!acessosAtivos(usuario).length) return "A pessoa não tem acesso ativo a nenhuma empresa ativa.";
+  return null;
+}
+
+const contaNaoEncontrada = () =>
+  new AccessError("Nenhuma conta com este login. Nada foi criado nem alterado.", 404);
+
+/** Só leitura: o que quem opera o servidor confere antes de emitir o link. */
+export async function contaParaRecuperacao(login: string) {
+  const usuario = await coreDb.usuario.findUnique({
+    where: { email: login.trim().toLowerCase() },
+    include: contaComEmpresas,
+  });
+  if (!usuario) throw contaNaoEncontrada();
+  const ultima = await coreDb.sessaoUsuario.findFirst({
+    where: { usuarioId: usuario.id },
+    orderBy: { criadaEm: "desc" },
+    select: { criadaEm: true },
+  });
+  return {
+    id: usuario.id,
+    nome: usuario.nome,
+    login: usuario.email,
+    status: usuario.status,
+    criadaEm: usuario.createdAt,
+    ultimoAcesso: ultima?.criadaEm ?? null,
+    empresas: usuario.empresas.map((v) => ({
+      id: v.empresaId,
+      nome: v.empresa.nome,
+      cargo: v.cargo,
+      ativa: vinculoAtivo(v),
+    })),
+    acessosAtivos: acessosAtivos(usuario).length,
+    impedimento: impedimentoDaConta(usuario),
+  };
+}
+
+/**
+ * Recuperação pela plataforma, sem e-mail. Exige o login e o código da conta
+ * mostrado na conferência: o link só sai para a conta que foi conferida.
+ * Quem opera não conhece a senha; ela é definida pela pessoa ao abrir o link.
+ */
+export async function emitirLinkPeloTerminal(
+  entrada: { login: string; conta: string; responsavel: string; motivo: string },
+  base: string | null,
+  agora = new Date(),
+) {
+  if (!base || !/^https?:\/\//.test(base))
+    throw new AccessError("Configure APP_ORIGIN com o endereço completo, como https://app.exemplo.com.", 400);
+  const [responsavel, motivo] = [entrada.responsavel.trim(), entrada.motivo.trim()];
+  if (!responsavel || !motivo)
+    throw new AccessError("Informe --responsavel e --motivo: os dois ficam na auditoria.", 400);
+  if (responsavel.length > 200 || motivo.length > 200)
+    throw new AccessError("Use até 200 caracteres em --responsavel e em --motivo.", 400);
+  return coreDb.$transaction(async (tx) => {
+    const usuario = await tx.usuario.findUnique({
+      where: { email: entrada.login.trim().toLowerCase() },
+      include: contaComEmpresas,
+    });
+    if (!usuario) throw contaNaoEncontrada();
+    if (usuario.id !== entrada.conta.trim())
+      throw new AccessError("O código não é o da conta deste login. Confira de novo; nada foi alterado.", 409);
+    const impedimento = impedimentoDaConta(usuario);
+    if (impedimento) throw new AccessError(impedimento, 409);
+    const { token, expiraEm } = await emitirToken(
+      tx,
+      { usuarioId: usuario.id, finalidade: "REDEFINICAO", validadeMs: VALIDADE_LINK.terminal, criadoPor: TERMINAL },
+      agora,
+    );
+    // Sem empresa: o registro é da plataforma e não pertence a nenhuma loja.
+    await registrarAuditoria(tx, SISTEMA, {
+      acao: "SENHA_LINK_TERMINAL",
+      entidade: "Usuario",
+      entidadeId: usuario.id,
+      detalhes: { responsavel, motivo, expiraEm },
+    });
+    return { link: linkDeSenha(base, token), expiraEm };
+  });
 }

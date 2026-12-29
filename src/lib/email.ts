@@ -88,13 +88,18 @@ export async function enviarEmail(mensagem: MensagemEmail): Promise<boolean> {
 }
 
 /**
- * Agenda o envio para depois da resposta HTTP: o tempo de resposta de rotas
- * públicas (como "Esqueci minha senha") não revela se houve envio. Fora de uma
- * requisição do Next (testes, scripts), envia sem aguardar.
+ * Prepara e envia depois da resposta HTTP: o tempo de resposta de rotas públicas
+ * (como "Esqueci minha senha") não revela se a conta existe. Fora de uma
+ * requisição do Next (testes, scripts), executa sem aguardar.
  */
-export function enviarDepoisDaResposta(mensagem: MensagemEmail) {
+export function enviarDepoisDaResposta(preparar: () => Promise<MensagemEmail | null>) {
   const tarefa = async () => {
-    await enviarEmail(mensagem);
+    try {
+      const mensagem = await preparar();
+      if (mensagem) await enviarEmail(mensagem);
+    } catch (error) {
+      console.error("Falha ao preparar e-mail", error instanceof Error ? error.name : "Erro");
+    }
   };
   try {
     after(tarefa);

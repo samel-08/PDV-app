@@ -22,9 +22,36 @@ Listas, ações, contagens e mensagens da gestão de funcionários MUST depender
 - **WHEN** o administrador pede um link para um login que não foi criado pela loja
 - **THEN** o link vai só para o e-mail da pessoa e não aparece na resposta; sem envio de e-mail, o pedido é recusado
 
+#### Scenario: Administrador que perde o acesso
+- **WHEN** um administrador que guardou links de outros funcionários é bloqueado ou rebaixado
+- **THEN** esses links deixam de valer
+
+#### Scenario: Link antigo de conta pessoal
+- **WHEN** alguém usa um link que uma versão anterior mostrou ao administrador, para um login que não é da loja
+- **THEN** o link é recusado e a senha não muda
+
+#### Scenario: Entrada com mais de um acesso ativo
+- **WHEN** uma conta com acesso ativo a duas empresas tenta entrar
+- **THEN** a resposta é igual à de uma senha errada, e o motivo fica só no registro do servidor
+
+#### Scenario: Pedido público de senha
+- **WHEN** alguém pede a redefinição de um login existente ou inexistente
+- **THEN** o status, o corpo e o tempo da resposta não dependem de a conta existir
+
 #### Scenario: Login da loja com vínculo em outra empresa
 - **WHEN** a senha de um login criado pela loja é definida por um link dela
 - **THEN** esse login abre só essa loja
+
+### Requirement: Recuperação emergencial pela plataforma
+O terminal MUST emitir só um link de uso único, depois de conferida a conta, e MUST registrar responsável e motivo. MUST NOT criar conta, empresa ou vínculo, nem mudar nome, cargo ou bloqueio.
+
+#### Scenario: Login ou conta errados
+- **WHEN** o login não existe ou o código informado é de outra conta
+- **THEN** o comando recusa e nada muda no banco
+
+#### Scenario: Redefinição pelo provisionamento
+- **WHEN** `account:create` roda em modo de redefinição com login inexistente ou cargo diferente do atual
+- **THEN** o comando recusa, sem criar empresa ou conta e sem promover ninguém
 
 ### Requirement: Envio individual de avisos
 Cada destinatário MUST ter controle próprio de envio, e quem já recebeu MUST NOT receber de novo quando outro falha.

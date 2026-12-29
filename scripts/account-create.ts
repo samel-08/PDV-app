@@ -13,7 +13,7 @@ provision(db, {
 })
   .then((result) =>
     console.log(
-      `Conta preparada: ${result.email}. Empresa: ${result.empresaId}. ${process.env.ACCOUNT_RESET_EXISTING === "true" ? "Senha atualizada e sessões antigas revogadas." : "Credenciais existentes preservadas."}`,
+      `Conta preparada: ${result.nome}, ${result.email}. Empresa: ${result.empresaId}. ${process.env.ACCOUNT_RESET_EXISTING === "true" ? "Senha atualizada e sessões antigas revogadas." : "Credenciais existentes preservadas."}`,
     ),
   )
   .catch((error) => {

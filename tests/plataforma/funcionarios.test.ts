@@ -413,8 +413,9 @@ test("funcionários e senhas: permissões, isolamento, sessões e links de uso �
         email.limparCaixaDeSaidaSimulada();
         assert.equal((await igual("link de senha", (c) => acao("linkSenha", adm, c.id))).status, 200);
         assert.equal(email.caixaDeSaidaSimulada().length, daLoja ? 0 : 2);
-        await naLista("com link pendente");
-        assert.match((await igual("bloquear", (c) => acao("bloquear", adm, c.id))).corpo, /"expirado":true/);
+        await naLista("depois do link");
+        // O link de uma conta da plataforma foi para o e-mail da pessoa: a loja não o acompanha.
+        assert.match((await igual("bloquear", (c) => acao("bloquear", adm, c.id))).corpo, daLoja ? /"expirado":true/ : /"linkPendente":null/);
         await igual("link com acesso bloqueado", (c) => acao("linkSenha", adm, c.id));
         await naLista("bloqueada");
         await igual("reativar", (c) => acao("reativar", adm, c.id));

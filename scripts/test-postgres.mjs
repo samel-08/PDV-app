@@ -35,7 +35,7 @@ if (!status) {
   try {
     status =
       gerar("postgresql") ||
-      run([tsx, "--test", "--test-concurrency=1", "tests/postgres/instalador.test.ts", "tests/postgres/centavos.test.ts", "tests/operational/operacao.test.ts", "tests/plataforma/plataforma.test.ts", "tests/plataforma/funcionarios.test.ts", "tests/plataforma/notificacoes.test.ts", "tests/plataforma/segundo-fator.test.ts", "tests/postgres/transferencia.test.ts"]);
+      run([tsx, "--test", "--test-concurrency=1", "tests/postgres/instalador.test.ts", "tests/postgres/centavos.test.ts", "tests/operational/operacao.test.ts", "tests/plataforma/plataforma.test.ts", "tests/plataforma/funcionarios.test.ts", "tests/plataforma/recuperacao.test.ts", "tests/plataforma/notificacoes.test.ts", "tests/plataforma/segundo-fator.test.ts", "tests/postgres/transferencia.test.ts"]);
   } finally {
     if (gerar("sqlite")) status ||= 1;
     rmSync(resolve("work/postgres-tests"), { recursive: true, force: true });

@@ -5,6 +5,7 @@
 import type { Prisma, PrismaClient } from "@prisma/client";
 import { randomUUID } from "node:crypto";
 import { hashPassword } from "@/lib/password";
+import { registrarAuditoria, SISTEMA } from "@/lib/plataforma/auditoria";
 import { CARGOS, type Cargo } from "@/lib/tenant-context";
 
 export type ProvisionInput = {
@@ -90,12 +91,21 @@ export async function provisionInTransaction(
       "Login já vinculado a outra empresa. Não há vinculação automática entre lojas.",
     );
   }
+  if (input.resetExisting) {
+    // Login digitado errado não pode criar outra conta, nem o cargo omitido
+    // promover alguém: a transação é desfeita, inclusive a empresa.
+    if (!existing)
+      throw new Error("Nenhuma conta com este login. Nada foi criado; confira ACCOUNT_LOGIN.");
+    const atual = existing.empresas.find((link) => link.empresaId === empresa!.id);
+    // Um cargo antigo fora da lista não autentica: aí vale o informado.
+    if (CARGOS.includes(atual?.cargo as Cargo) && atual?.cargo !== cargo)
+      throw new Error(`O cargo atual é ${atual?.cargo}. Informe ACCOUNT_ROLE=${atual?.cargo}: a redefinição não muda o cargo.`);
+  }
   const user = existing
     ? input.resetExisting
       ? await tx.usuario.update({
           where: { id: existing.id },
           data: {
-            nome: input.nome,
             senhaHash,
             status: "ATIVO",
             roleGlobal: null,
@@ -105,11 +115,23 @@ export async function provisionInTransaction(
     : await tx.usuario.create({
         data: { nome: input.nome, email, senhaHash },
       });
-  if (existing && input.resetExisting)
-    await tx.sessaoUsuario.updateMany({
-      where: { usuarioId: existing.id },
+  if (existing && input.resetExisting) {
+    const sessoes = await tx.sessaoUsuario.updateMany({
+      where: { usuarioId: existing.id, revogadaEm: null },
       data: { revogadaEm: new Date() },
     });
+    await tx.tokenRedefinicaoSenha.deleteMany({ where: { usuarioId: existing.id, usadoEm: null } });
+    await registrarAuditoria(tx, SISTEMA, {
+      acao: "ACESSO_REDEFINIDO_TERMINAL",
+      empresaId: empresa.id,
+      entidade: "Usuario",
+      entidadeId: existing.id,
+      detalhes: {
+        reativado: existing.status !== "ATIVO" || !existing.empresas.every((link) => link.ativo),
+        sessoesEncerradas: sessoes.count,
+      },
+    });
+  }
   await tx.usuarioEmpresa.upsert({
     where: {
       usuarioId_empresaId: { usuarioId: user.id, empresaId: empresa.id },
@@ -135,6 +157,7 @@ export async function provisionInTransaction(
   return {
     empresaId: empresa.id,
     usuarioId: user.id,
+    nome: user.nome,
     email: user.email,
     created,
   };
