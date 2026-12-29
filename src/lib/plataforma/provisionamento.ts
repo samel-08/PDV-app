@@ -181,6 +181,9 @@ export async function provisionSuperAdmin(
       where: { email },
       include: { empresas: true },
     });
+    // Login digitado errado não pode criar outra conta com acesso ao painel.
+    if (!existing && input.resetExisting)
+      throw new Error("Nenhuma conta com este login. Nada foi criado; confira ADMIN_LOGIN.");
     if (existing?.empresas.length)
       throw new Error(
         "Este login pertence a uma loja. Use outro login para a plataforma.",
@@ -206,6 +209,7 @@ export async function provisionSuperAdmin(
       // entrar só com a senha nova e cadastra a verificação em duas etapas de novo.
       await tx.codigoRecuperacaoAdmin.deleteMany({ where: { usuarioId: user.id } });
       await tx.segundoFatorAdmin.deleteMany({ where: { usuarioId: user.id } });
+      await registrarAuditoria(tx, SISTEMA, { acao: "ADMIN_REDEFINIDO_TERMINAL", entidade: "Usuario", entidadeId: user.id });
     }
     return { usuarioId: user.id, email, created: !existing, reset: !!existing };
   });

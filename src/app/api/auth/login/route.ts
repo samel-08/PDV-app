@@ -21,6 +21,11 @@ const bodySchema = z.object({
   senha: z.string().min(1).max(256),
 });
 const dummyHash = hashPassword(randomUUID());
+const recusado = () =>
+  NextResponse.json(
+    { error: "Usuário ou senha inválidos, ou acesso indisponível." },
+    { status: 401, headers: { "Cache-Control": "no-store" } },
+  );
 export async function POST(req: Request) {
   try {
     assertOrigin(req);
@@ -63,10 +68,7 @@ export async function POST(req: Request) {
       acessos.length !== 1 ||
       !CARGOS.includes(acessos[0].cargo as Cargo)
     ) {
-      return NextResponse.json(
-        { error: "Usuário ou senha inválidos, ou acesso indisponível." },
-        { status: 401, headers: { "Cache-Control": "no-store" } },
-      );
+      return recusado();
     }
     const company = acessos[0];
     const sessaoId = randomUUID();
@@ -76,6 +78,18 @@ export async function POST(req: Request) {
       sessaoId,
     });
     await coreDb.$transaction([
+      // A senha conferida ainda é a atual? Uma redefinição que terminou durante a
+      // conferência encerrou as sessões: não abre outra com a senha antiga.
+      coreDb.usuario.update({
+        where: { id: user.id, senhaHash: user.senhaHash, status: "ATIVO" },
+        data: { updatedAt: now },
+      }),
+      // O mesmo para o acesso: um bloqueio que terminou agora não pode deixar sessão,
+      // que voltaria a valer na reativação.
+      coreDb.usuarioEmpresa.update({
+        where: { id: company.id, ativo: true },
+        data: { ativo: true },
+      }),
       coreDb.loginThrottle.deleteMany({ where: { id: regraConta.chave } }),
       coreDb.sessaoUsuario.deleteMany({
         where: { usuarioId: user.id, expiraEm: { lt: now } },
@@ -100,6 +114,7 @@ export async function POST(req: Request) {
     );
     return response;
   } catch (error) {
+    if ((error as { code?: string }).code === "P2025") return recusado();
     const status =
       error instanceof AccessError
         ? error.status

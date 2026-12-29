@@ -58,6 +58,7 @@ test("recuperação de senha: limites da loja, da plataforma e do terminal", asy
     solicitar: (await import("../../src/app/api/auth/senha/solicitar/route")).POST,
     validar: (await import("../../src/app/api/auth/senha/validar/route")).POST,
     redefinir: (await import("../../src/app/api/auth/senha/redefinir/route")).POST,
+    trocar: (await import("../../src/app/api/conta/senha/route")).POST,
   };
   const entrar = (usuario: string, senha = SENHA) => rotas.login(pedido("/api/auth/login", "POST", { usuario, senha }));
   const sessao = async (usuario: string, senha = SENHA) => {
@@ -214,13 +215,23 @@ test("recuperação de senha: limites da loja, da plataforma e do terminal", asy
 
     await t.test("esqueci minha senha responde sem esperar a consulta da conta", async () => {
       email.limparCaixaDeSaidaSimulada();
-      // Banco lento só no que depende de a conta existir: gravar o link.
-      const original = coreDb.$transaction;
-      const lento = async (...args: unknown[]) => {
+      // Banco lento em tudo o que depende da conta: consultá-la e gravar o link.
+      const cliente = coreDb as unknown as { usuario: object; $transaction: unknown };
+      const original = { usuario: cliente.usuario, $transaction: cliente.$transaction };
+      const lento = (funcao: unknown, dono: unknown) => async (...args: unknown[]) => {
         await new Promise((resolve) => setTimeout(resolve, 3_000));
-        return (original as (...a: unknown[]) => unknown).apply(coreDb, args);
+        return (funcao as (...a: unknown[]) => unknown).apply(dono, args);
       };
-      coreDb.$transaction = lento as typeof original;
+      let consultas = 0;
+      cliente.$transaction = lento(original.$transaction, coreDb);
+      cliente.usuario = new Proxy(original.usuario, {
+        get: (alvo, campo) => {
+          const funcao = Reflect.get(alvo, campo);
+          if (campo !== "findUnique") return funcao;
+          consultas++;
+          return lento(funcao, alvo);
+        },
+      });
       try {
         const medir = async (login: string) => {
           const inicio = Date.now();
@@ -230,11 +241,11 @@ test("recuperação de senha: limites da loja, da plataforma e do terminal", asy
         const existe = await medir("caixa.a@example.com");
         const naoExiste = await medir("ninguem@example.com");
         assert.deepEqual([existe.status, existe.corpo], [naoExiste.status, naoExiste.corpo]);
-        assert.ok(existe.ms < 2_500, `a resposta esperou a conta: ${existe.ms}ms`);
-        await ate(() => email.caixaDeSaidaSimulada().length === 1);
+        for (const r of [existe, naoExiste]) assert.ok(r.ms < 2_500, `a resposta esperou a conta: ${r.ms}ms`);
+        await ate(() => consultas === 2 && email.caixaDeSaidaSimulada().length === 1);
         assert.equal(email.caixaDeSaidaSimulada()[0].para, "caixa.a@example.com");
       } finally {
-        coreDb.$transaction = original;
+        Object.assign(cliente, original);
       }
     });
 
@@ -322,6 +333,14 @@ test("recuperação de senha: limites da loja, da plataforma e do terminal", asy
       const emitido = rodar("--login", "caixa.a@example.com", "--conta", caixa.id, "--responsavel", "Suporte", "--motivo", "Chamado 43");
       assert.equal(emitido.codigo, 0, emitido.erro);
       assert.equal(await valido(tokenDe(emitido.saida)), true);
+      // O nome vem da loja: não pode esconder nem reordenar o que o suporte confere.
+      const { id } = await db.usuario.create({
+        data: { nome: "Ana\u001b[8m\u202Ex", email: "ana@example.com", senhaHash, empresas: { create: { empresaId: "loja_a", cargo: "CAIXA" } } },
+      });
+      const disfarcada = rodar("--login", "ana@example.com");
+      assert.equal(disfarcada.codigo, 0, disfarcada.erro);
+      assert.match(disfarcada.saida, /Ana\?\[8m\?x/);
+      assert.ok(disfarcada.saida.includes(id));
     });
 
     await t.test("terminal: login da loja só considera a própria loja", async () => {
@@ -361,6 +380,40 @@ test("recuperação de senha: limites da loja, da plataforma e do terminal", asy
       const registro = await db.auditLog.findFirstOrThrow({ where: { acao: "ACESSO_REDEFINIDO_TERMINAL" } });
       assert.deepEqual([registro.empresaId, registro.entidadeId, JSON.parse(registro.detalhes ?? "{}").reativado], ["loja_a", caixa.id, true]);
       assert.equal((await entrar("caixa.a@example.com", "Senha-nova-terminal-1")).status, 200);
+
+      // Sem ACCOUNT_ROLE, o padrão de conta nova promoveria quem tem um cargo antigo.
+      const semCargo = spawnSync(process.execPath, ["--import", "tsx", "scripts/account-create.ts"], {
+        env: { ...process.env, EMPRESA_ID: "loja_a", ACCOUNT_LOGIN: "caixa.a@example.com", ACCOUNT_PASSWORD: SENHA, ACCOUNT_RESET_EXISTING: "true", ACCOUNT_ROLE: "" },
+        encoding: "utf8",
+        timeout: 60_000,
+      });
+      assert.equal(semCargo.status, 1);
+      assert.match(semCargo.stderr, /Informe ACCOUNT_ROLE/);
+      assert.equal((await entrar("caixa.a@example.com", "Senha-nova-terminal-1")).status, 200, "nada mudou");
+    });
+
+    await t.test("admin:create em modo de redefinição não cria outra conta e fica na auditoria", async () => {
+      const base = { nome: "Painel", password: "Senha-nova-do-painel", resetExisting: true };
+      const antes = await retrato();
+      await assert.rejects(provisionSuperAdmin(db, { ...base, email: "rooot@example.com" }), /Nenhuma conta com este login/);
+      assert.equal(await retrato(), antes);
+      const root = await db.usuario.findUniqueOrThrow({ where: { email: "root@example.com" } });
+      await provisionSuperAdmin(db, { ...base, email: root.email });
+      const registros = await db.auditLog.findMany({ where: { acao: "ADMIN_REDEFINIDO_TERMINAL" } });
+      assert.deepEqual(registros.map((r) => [r.empresaId, r.createdByRole, r.entidadeId]), [[null, "SISTEMA", root.id]]);
+    });
+
+    await t.test("trocar a própria senha encerra tudo, mas a auditoria da loja conta só as sessões dela", async () => {
+      const cookie = await sessao("caixa.a@example.com", "Senha-nova-terminal-1");
+      const { id } = await db.usuario.findUniqueOrThrow({ where: { email: "caixa.a@example.com" } });
+      await db.usuarioEmpresa.create({ data: { usuarioId: id, empresaId: "loja_b", cargo: "CAIXA" } });
+      await db.sessaoUsuario.create({ data: { id: "na-loja-b", usuarioId: id, empresaId: "loja_b", expiraEm: new Date(Date.now() + DIA) } });
+      const naLojaA = await db.sessaoUsuario.count({ where: { usuarioId: id, empresaId: "loja_a", revogadaEm: null } });
+      const r = await rotas.trocar(pedido("/api/conta/senha", "POST", { senhaAtual: "Senha-nova-terminal-1", novaSenha: SENHA }, cookie));
+      assert.equal(r.status, 200);
+      const registro = await db.auditLog.findFirstOrThrow({ where: { acao: "SENHA_ALTERADA", usuarioId: id } });
+      assert.deepEqual([registro.empresaId, JSON.parse(registro.detalhes ?? "{}").outrasSessoesEncerradas], ["loja_a", naLojaA - 1]);
+      assert.equal(await db.sessaoUsuario.count({ where: { usuarioId: id, revogadaEm: null } }), 1, "a da outra empresa também acaba");
     });
   } finally {
     await db.$disconnect();

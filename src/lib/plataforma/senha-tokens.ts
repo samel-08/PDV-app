@@ -76,6 +76,16 @@ function chavesDeLogin(login: string) {
   return [chaveLimite("login", login), chaveLimite("admin", login)];
 }
 
+/**
+ * Trava a linha da conta até o fim da transação (PostgreSQL); no SQLite a escrita já
+ * é serializada. Quem emite ou usa um link, troca a senha ou mexe nas sessões trava
+ * a conta ANTES de tocar em links e sessões. Ordem única, sem impasse: empresa,
+ * conta, vínculo, links e sessões.
+ */
+export async function travarConta(tx: Prisma.TransactionClient, usuarioId: string) {
+  await tx.usuario.updateMany({ where: { id: usuarioId }, data: { updatedAt: new Date() } });
+}
+
 /** Gera um link novo e apaga os anteriores do usuário (só o último vale). */
 export async function emitirToken(
   tx: Prisma.TransactionClient,
@@ -88,6 +98,8 @@ export async function emitirToken(
   agora = new Date(),
 ) {
   const token = randomBytes(32).toString("base64url");
+  // Sem a trava, duas emissões simultâneas não veem o link uma da outra e as duas valem.
+  await travarConta(tx, entrada.usuarioId);
   await tx.tokenRedefinicaoSenha.deleteMany({ where: { usuarioId: entrada.usuarioId } });
   const registro = await tx.tokenRedefinicaoSenha.create({
     data: {
@@ -186,10 +198,12 @@ export async function redefinirComToken(
   validarNovaSenha(entrada.senha);
   const senhaHash = await hashPassword(entrada.senha);
   return coreDb.$transaction(async (tx) => {
-    const registro = await tx.tokenRedefinicaoSenha.findUnique({
-      where: { tokenHash: hashToken(entrada.token) },
-      include: usuarioComVinculos,
-    });
+    const onde = { tokenHash: hashToken(entrada.token) };
+    const alvo = await tx.tokenRedefinicaoSenha.findUnique({ where: onde, select: { usuarioId: true } });
+    if (!alvo) throw linkInvalido();
+    // O link e a conta são lidos depois da trava: valem as mudanças já confirmadas.
+    await travarConta(tx, alvo.usuarioId);
+    const registro = await tx.tokenRedefinicaoSenha.findUnique({ where: onde, include: usuarioComVinculos });
     if (!registro || !utilizavel(registro, agora) || !(await autorPermitido(tx, registro))) throw linkInvalido();
     validarNovaSenha(entrada.senha, registro.usuario.email);
     const { count } = await tx.tokenRedefinicaoSenha.updateMany({

@@ -37,6 +37,7 @@ import { codigoDeLogin, loginDaLoja, TAMANHOS_CODIGO } from "@/lib/plataforma/lo
 import {
   emitirToken,
   linkDeSenha,
+  travarConta,
   validarNovaSenha,
   VALIDADE_LINK,
   type FinalidadeToken,
@@ -170,6 +171,7 @@ async function carregarAlvo(tx: Prisma.TransactionClient, empresaId: string, vin
     },
   });
   if (!alvo) throw new AccessError("Funcionário não encontrado.", 404);
+  await travarConta(tx, alvo.usuarioId);
   return { ...alvo, daLoja: loginDaLoja(alvo.usuario.email, empresaId) };
 }
 
@@ -636,15 +638,10 @@ export async function alterarPropriaSenha(
     });
     if (count !== 1)
       throw new AccessError("A senha foi alterada em outro lugar. Entre novamente.", 409);
-    const sessoes = await tx.sessaoUsuario.updateMany({
-      where: {
-        usuarioId: ctx.usuarioId,
-        revogadaEm: null,
-        expiraEm: { gt: agora },
-        id: { not: ctx.sessaoId },
-      },
-      data: { revogadaEm: agora },
-    });
+    const outras = { usuarioId: ctx.usuarioId, revogadaEm: null, expiraEm: { gt: agora }, id: { not: ctx.sessaoId } };
+    // O registro desta empresa conta só as sessões dela: não indica acesso a outra.
+    const daEmpresa = await tx.sessaoUsuario.count({ where: { ...outras, empresaId: ctx.empresaId } });
+    const sessoes = await tx.sessaoUsuario.updateMany({ where: outras, data: { revogadaEm: agora } });
     await tx.sessaoAdmin.updateMany({
       where: { usuarioId: ctx.usuarioId, revogadaEm: null },
       data: { revogadaEm: agora },
@@ -655,7 +652,7 @@ export async function alterarPropriaSenha(
       empresaId: ctx.empresaId,
       entidade: "Usuario",
       entidadeId: ctx.usuarioId,
-      detalhes: { outrasSessoesEncerradas: sessoes.count },
+      detalhes: { outrasSessoesEncerradas: daEmpresa },
     });
     return { outrasSessoesEncerradas: sessoes.count };
   });
